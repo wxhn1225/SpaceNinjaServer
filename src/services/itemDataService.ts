@@ -1,6 +1,7 @@
 import type { IKeyChainRequest } from "../types/requestTypes.ts";
 import type {
     IBoosterPack,
+    IBoosterPackComponent,
     IBundle,
     IDefaultUpgrade,
     IInboxMessage,
@@ -46,6 +47,7 @@ import {
     ExportRailjackWeapons,
     ExportRecipes,
     ExportRegions,
+    ExportRelics,
     ExportResources,
     ExportRewards,
     ExportSentinels,
@@ -75,12 +77,16 @@ import { logger } from "../utils/logger.ts";
 import { version_compare } from "../helpers/inventoryHelpers.ts";
 import vorsPrizePreU40Rewards from "../../static/fixed_responses/vorsPrizePreU40Rewards.json" with { type: "json" };
 import gameToBuildVersion from "../constants/gameToBuildVersion.ts";
+import gameToBuildVersionInt from "../constants/gameToBuildVersionInt.ts";
 import { getWorldState } from "./worldStateService.ts";
 import { promises as fs } from "fs";
 import path from "path";
 import { BL_LATEST } from "../constants/gameVersions.ts";
 import type { TInventorySlot } from "../types/inventoryTypes/inventoryTypes.ts";
-import { config } from "./configService.ts";
+import { shouldDoServerQol } from "./configService.ts";
+import { buildLabelToVersionInt, wikiDateToBuildVersionInt } from "../helpers/versionHelper.ts";
+import baro from "../constants/baro.ts";
+import type { Mutable } from "../utils/ts-utils.ts";
 
 export type WeaponTypeInternal =
     | "LongGuns"
@@ -1592,6 +1598,890 @@ const preU42YinYangRewards: TMissionDeck = [
     ]
 ];
 
+// U26 added parazon and its mods, older versions dosen't like when there new things in rewards
+const preU26SpyMissionDecks: Record<string, TMissionDeck> = {
+    "/Lotus/Types/Game/MissionDecks/SpyMissionRewards/QueensSpyHighMissionRewards": [
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/2000Credits",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/2500Credits",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponRecoilReductionMod",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponRecoilReductionMod",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponGlaivePowerthrowMod",
+                itemCount: 1,
+                probability: 0.1429
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionZephyrPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionChromaPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionWukongPrimeCBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionMesaPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionEquinoxPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionWukongPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionWukongPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionEquinoxPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/4000Credits",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/5000Credits",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponGlaivePowerthrowMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarAbilityRangeMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponFireIterationsMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/DualStat/FireEventPistolMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/DualStat/FireEventRifleMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/DualStat/IceEventPistolMod",
+                itemCount: 1,
+                probability: 0.1128
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/DualStat/IceEventShotgunMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponBowConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponSnipersConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponShotgunConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponMeleeStealthLethalMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/PriestHelmetBlueprint",
+                itemCount: 1,
+                probability: 0.1128
+            }
+        ]
+    ],
+    "/Lotus/Types/Game/MissionDecks/SpyMissionRewards/SpyHighMissionRewards": [
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/2000Credits",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/2500Credits",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponRecoilReductionMod",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponRecoilReductionMod",
+                itemCount: 1,
+                probability: 0.1429
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponGlaivePowerthrowMod",
+                itemCount: 1,
+                probability: 0.1429
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionZephyrPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionChromaPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionWukongPrimeCBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionMesaPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionEquinoxPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.1106
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionWukongPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionWukongPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T3VoidProjectionEquinoxPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0322
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/4000Credits",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/5000Credits",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponGlaivePowerthrowMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarAbilityRangeMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponFireIterationsMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/DualStat/FireEventPistolMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/DualStat/FireEventRifleMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/DualStat/IceEventPistolMod",
+                itemCount: 1,
+                probability: 0.0752
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/DualStat/IceEventShotgunMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponBowConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponSnipersConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponShotgunConvertAmmoMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponMeleeStealthLethalMod",
+                itemCount: 1,
+                probability: 0.0645
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/RangerHelmetBlueprint",
+                itemCount: 1,
+                probability: 0.0752
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/RangerBlueprint",
+                itemCount: 1,
+                probability: 0.0752
+            }
+        ]
+    ],
+    "/Lotus/Types/Game/MissionDecks/SpyMissionRewards/SpyLowMissionRewards": [
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/1500Credits",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarParryReflectMod",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarAutoParryMod",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarParryMeleeMod",
+                itemCount: 1,
+                probability: 0.1667
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionMesaPrimeABronze",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionEquinoxPrimeABronze",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionAtlasPrimeDBronze",
+                itemCount: 1,
+                probability: 0.1667
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T1VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.1667
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/2000Credits",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Types/PickUps/Credits/3000Credits",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarParryReflectMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarParryMeleeMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarFallingImpactMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponPunctureDepthMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/DualStat/FireEventMeleeMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/DualStat/IceEventMeleeMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/RangerSystemsBlueprint",
+                itemCount: 1,
+                probability: 0.0909
+            }
+        ]
+    ],
+    "/Lotus/Types/Game/MissionDecks/SpyMissionRewards/SpyMediumMissionRewards": [
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarHealthMaxMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponClipMaxMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponAmmoMaxMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponMeleeDamageMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponAmmoMaxMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponReloadSpeedMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponCritChanceMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponArmorPiercingDamageMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponCritChanceMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponCritChanceMod",
+                itemCount: 1,
+                probability: 0.0909
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/CommonFusionBundle",
+                itemCount: 1,
+                probability: 0.0909
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponFireRateMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarShieldRechargeRateMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarSprintSpeedMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponCritDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponArmorPiercingDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponMeleeChargeRateMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponFireIterationsMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarAbilityEfficiencyMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponElectricityDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponElectricityDamageMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponFireRateMod",
+                itemCount: 1,
+                probability: 0.0556
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 1,
+                probability: 0.0556
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponPunctureDepthMod",
+                itemCount: 1,
+                probability: 0.0564
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/DualStat/IceEventRifleMod",
+                itemCount: 1,
+                probability: 0.0564
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/DualStat/FireEventShotgunMod",
+                itemCount: 1,
+                probability: 0.0564
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/RangerChassisBlueprint",
+                itemCount: 1,
+                probability: 0.0564
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionZephyrPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionChromaPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionWukongPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeABronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionEquinoxPrimeBBronze",
+                itemCount: 1,
+                probability: 0.0968
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Game/Projections/T2VoidProjectionAtlasPrimeCBronze",
+                itemCount: 1,
+                probability: 0.0968
+            }
+        ]
+    ],
+    "/Lotus/Types/Game/MissionDecks/SpyMissionRewards/SpyMoonMissionRewards": [
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/Event/ComboCritChanceMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/Event/CritChanceWhileAimingPistolMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/Event/CritDamageWhileAimingShotgunMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 2,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponReloadSpeedMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponCritChanceMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponArmorPiercingDamageMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponCritChanceMod",
+                itemCount: 1,
+                probability: 0.1218
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/DualDaggerCmbTwoMeleeTree",
+                itemCount: 1,
+                probability: 0.0129
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/GlaiveCmbTwoMeleeTree",
+                itemCount: 1,
+                probability: 0.0129
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/Channel/ChannelArmourMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/Event/StatusProcWhileAimingRifleMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponCritDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponArmorPiercingDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponDamageAmountMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponMeleeChargeRateMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Pistol/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponFreezeDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/WeaponFireIterationsMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Warframe/AvatarAbilityEfficiencyMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Melee/WeaponElectricityDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/WeaponElectricityDamageMod",
+                itemCount: 1,
+                probability: 0.0649
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/GunbladeCmbOneMeleeTree",
+                itemCount: 1,
+                probability: 0.0129
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/HammerCmbTwoMeleeTree",
+                itemCount: 1,
+                probability: 0.0129
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/UncommonFusionBundle",
+                itemCount: 3,
+                probability: 0.0649
+            }
+        ],
+        [
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Rifle/DualStat/IceEventRifleMod",
+                itemCount: 1,
+                probability: 0.0737
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/Shotgun/DualStat/FireEventShotgunMod",
+                itemCount: 1,
+                probability: 0.0737
+            },
+            {
+                type: "/Lotus/StoreItems/Upgrades/Mods/FusionBundles/RareFusionBundle",
+                itemCount: 5,
+                probability: 0.3794
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/WhipCmbTwoMeleeTree",
+                itemCount: 1,
+                probability: 0.3794
+            },
+            {
+                type: "/Lotus/StoreItems/Weapons/Tenno/Melee/MeleeTrees/AxeCmbTwoMeleeTree",
+                itemCount: 1,
+                probability: 0.0201
+            },
+            {
+                type: "/Lotus/StoreItems/Types/Recipes/WarframeRecipes/RangerChassisBlueprint",
+                itemCount: 1,
+                probability: 0.0737
+            }
+        ]
+    ]
+};
+
 interface IU5FingerprintData {
     fits: { type: string; rarity: TRarity; statAtten?: number }[];
     upgrades: IU5FingerprintUpgrade[];
@@ -2429,6 +3319,109 @@ const getLegacySolarMapData = async (target: string, buildLabel: string): Promis
 const getLegacySyndicateData = async (target: string, buildLabel: string): Promise<ISyndicate> =>
     await getLegacyData<ISyndicate>(legacySyndicatesCache, target, buildLabel);
 
+const getLegacyRandomProjectionData = (buildLabel: string): Partial<IBoosterPack> => {
+    const buildVersion = buildLabelToVersionInt(buildLabel);
+    const key = getLegacyCacheKey("RandomProjection", buildLabel);
+    if (legacyBoosterPacksCache.has(key)) {
+        logger.trace(`Using cached ${buildLabel} data for RandomProjection`);
+        return legacyBoosterPacksCache.get(key)!;
+    }
+    const relics: IBoosterPackComponent[] = Object.entries(ExportRelics)
+        .filter(([ItemType, relic]) => {
+            if (!relic.introducedAt) return false;
+            const iBuildVersion = wikiDateToBuildVersionInt(relic.introducedAt);
+            const vBuildVersion = relic.vaultedAt ? wikiDateToBuildVersionInt(relic.vaultedAt) : undefined;
+            const baroRelics = baro.rest
+                .filter(o => o.ItemType.startsWith("/Lotus/StoreItems/Types/Game/Projections/"))
+                .map(o => fromStoreItem(o.ItemType));
+            return (
+                !baroRelics.includes(ItemType) &&
+                !["Railjack", "Baro"].some(x => ItemType.includes(x)) &&
+                ["Axi", "Neo", "Meso", "Lith"].includes(relic.era) &&
+                relic.quality === "VPQ_BRONZE" &&
+                iBuildVersion <= buildVersion &&
+                (!vBuildVersion || vBuildVersion > buildVersion)
+            );
+        })
+        .map(([ItemType, relic]) => ({
+            Item: ItemType,
+            Amount: 1,
+            Rarity: relic.era === "Axi" ? "RARE" : relic.era === "Neo" ? "UNCOMMON" : "COMMON"
+        }));
+    const isAyaAvailable =
+        (buildVersion >= buildLabelToVersionInt("2021.11.16.00.00") && // U30.9.4
+            buildVersion < buildLabelToVersionInt("2022.01.25.24.00")) || // U31.0.11
+        buildVersion >= buildLabelToVersionInt("2022.09.14.00.00"); // U32.0.3
+    if (isAyaAvailable) {
+        for (const rarity of ["COMMON", "UNCOMMON", "RARE"] as TRarity[]) {
+            relics.push({
+                Item: "/Lotus/Types/Items/MiscItems/SchismKey",
+                Amount: 1,
+                Rarity: rarity
+            });
+        }
+    }
+
+    legacyBoosterPacksCache.set(key, { components: relics });
+    logger.trace(`Cached ${buildLabel} data for RandomProjection`);
+    return { components: relics };
+};
+
+export const selfTestRandomProjection = (): boolean => {
+    let allGood = true;
+
+    const lcomponents = getLegacyRandomProjectionData(BL_LATEST).components;
+    if (!("/Lotus/Types/BoosterPacks/RandomProjection" in ExportBoosterPacks) || !lcomponents) {
+        logger.warn("RandomProjection validation failed: clound't get components from either PE+ or legacy data");
+        allGood = false;
+        return allGood;
+    }
+    const pcomponents = ExportBoosterPacks["/Lotus/Types/BoosterPacks/RandomProjection"].components;
+
+    const componentEntries = Object.entries(pcomponents);
+    const legacyEntries = Object.entries(lcomponents);
+    const usedLegacy = new Set<string>();
+    const usedComponent = new Set<string>();
+
+    for (const [keyC, valC] of componentEntries) {
+        for (const [keyL, valL] of legacyEntries) {
+            if (usedLegacy.has(keyL)) continue;
+            if (
+                valC.Item === valL.Item &&
+                valC.Amount === valL.Amount &&
+                valC.Probability === valL.Probability &&
+                valC.PityIncreaseRate === valL.PityIncreaseRate &&
+                valC.Rarity === valL.Rarity
+            ) {
+                usedComponent.add(keyC);
+                usedLegacy.add(keyL);
+                break;
+            }
+        }
+    }
+
+    const remainingComponents = componentEntries.filter(([k]) => !usedComponent.has(k));
+    const remainingLegacy = legacyEntries.filter(([k]) => !usedLegacy.has(k));
+
+    if (remainingComponents.length > 0) {
+        allGood = false;
+        logger.warn(
+            "RandomProjection validation failed: extra components in PE+",
+            remainingComponents.map(([_, v]) => v)
+        );
+    }
+
+    if (remainingLegacy.length > 0) {
+        allGood = false;
+        logger.warn(
+            "RandomProjection validation failed: missing legacy matches",
+            remainingLegacy.map(([_, v]) => v)
+        );
+    }
+
+    return allGood;
+};
+
 export const getRecipe = (uniqueName: string, buildLabel: string): IRecipe | undefined => {
     let data = ExportRecipes[uniqueName] ?? supplementalRecipes[uniqueName];
     if (uniqueName == "/Lotus/Types/Recipes/WarframeRecipes/RhinoBlueprint") {
@@ -2560,89 +3553,134 @@ export const getRecipe = (uniqueName: string, buildLabel: string): IRecipe | und
                 buildTime: 259200
             };
         }
+    } else if (uniqueName == "/Lotus/Types/Recipes/Weapons/DualAxeBlueprint") {
+        // Undocumented change, might be U9.1.0
+        if (version_compare(buildLabel, gameToBuildVersion["9.1.2"]) < 0) {
+            data = {
+                ...data,
+                ingredients: [
+                    data.ingredients[0],
+                    data.ingredients[1],
+                    {
+                        ItemType: "/Lotus/Types/Items/MiscItems/Ferrite",
+                        ItemCount: 600
+                    },
+                    {
+                        ItemType: "/Lotus/Types/Items/MiscItems/AlloyPlate",
+                        ItemCount: 80
+                    }
+                ]
+            };
+        }
+    } else if (uniqueName == "/Lotus/Types/Recipes/Weapons/QuadShotgunBlueprint") {
+        // Undocumented change, might be U9.1.0
+        if (version_compare(buildLabel, gameToBuildVersion["9.1.2"]) < 0) {
+            data = {
+                ...data,
+                ingredients: [
+                    {
+                        ...data.ingredients[0],
+                        ItemCount: 2
+                    },
+                    {
+                        ItemType: "/Lotus/Types/Items/MiscItems/AlloyPlate",
+                        ItemCount: 500
+                    },
+                    {
+                        ...data.ingredients[2],
+                        ItemCount: 900
+                    },
+                    {
+                        ItemType: "/Lotus/Types/Items/MiscItems/PolymerBundle",
+                        ItemCount: 100
+                    }
+                ]
+            };
+        }
     }
 
     if (uniqueName.startsWith("/Lotus/StoreItems/Types/Recipes/EidolonRecipes/Arcanes/")) {
         if (version_compare(buildLabel, gameToBuildVersion["22.2.4"]) >= 0) {
+            const wdata = structuredClone(data) as Mutable<IRecipe>;
             if (uniqueName.endsWith("ArmourOnOperatorModeBlueprint")) {
-                data.ingredients[0].ItemCount = 20;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 20;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Cryotic",
                     ItemCount: 7100
                 };
             } else if (uniqueName.endsWith("AttackSpeedOnKillBlueprint")) {
-                data.ingredients[0].ItemCount = 20;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 20;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Plastids",
                     ItemCount: 3500
                 };
             } else if (uniqueName.endsWith("CriticalChanceOnHeadshotBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Rubedo",
                     ItemCount: 5200
                 };
             } else if (uniqueName.endsWith("HealOnTransferenceInBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[1].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[1].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/OxiumAlloy",
                     ItemCount: 2300
                 };
             } else if (uniqueName.endsWith("HealOnTransferenceOutBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[1].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[1].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/PolymerBundle",
                     ItemCount: 8700
                 };
             } else if (uniqueName.endsWith("HealOnVoidDashBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[1].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[1].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Salvage",
                     ItemCount: 9200
                 };
             } else if (uniqueName.endsWith("HealthOnOperatorModeBlueprint")) {
-                data.ingredients[0].ItemCount = 20;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 20;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/AlloyPlate",
                     ItemCount: 6400
                 };
             } else if (uniqueName.endsWith("ImmunityFallDamageOnVoidDashBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Ferrite",
                     ItemCount: 7600
                 };
             } else if (uniqueName.endsWith("IncreasedCriticalDamageOnCriticalStrikeBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Circuits",
                     ItemCount: 4400
                 };
             } else if (uniqueName.endsWith("IncreasedDamageOnStatusProcBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Rubedo",
                     ItemCount: 4100
                 };
             } else if (uniqueName.endsWith("OperatorAmmoRegenOnKillBlueprint")) {
-                data.ingredients[0].ItemCount = 20;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 20;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Circuits",
                     ItemCount: 3200
                 };
             } else if (uniqueName.endsWith("SpeedOnVoidDashBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[1].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[1].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Nanospores",
                     ItemCount: 8100
                 };
             } else if (uniqueName.endsWith("StatusChanceOnHeadshotBlueprint")) {
-                data.ingredients[0].ItemCount = 3;
-                data.ingredients[3] = {
+                wdata.ingredients[0].ItemCount = 3;
+                wdata.ingredients[3] = {
                     ItemType: "/Lotus/Types/Items/MiscItems/Plastids",
                     ItemCount: 4800
                 };
@@ -2650,16 +3688,17 @@ export const getRecipe = (uniqueName: string, buildLabel: string): IRecipe | und
                 uniqueName.endsWith("ChannelKillEnergyRateBlueprint") ||
                 uniqueName.endsWith("CritChannelingDamageBlueprint")
             ) {
-                data.ingredients[0].ItemCount = 10;
+                wdata.ingredients[0].ItemCount = 10;
             } else if (
                 uniqueName.endsWith("FinisherLifestealBlueprint") ||
                 uniqueName.endsWith("GroundSlamPullBlueprint") ||
                 uniqueName.endsWith("StatusChannelingDamageBlueprint") ||
                 uniqueName.endsWith("StatusTriggerRadialDamageBlueprint")
             ) {
-                data.ingredients[0].ItemCount = 10;
-                data.ingredients[2].ItemCount = 5;
+                wdata.ingredients[0].ItemCount = 10;
+                wdata.ingredients[2].ItemCount = 5;
             }
+            data = wdata;
         }
         if (version_compare(buildLabel, "2017.12.08.15.29") >= 0) {
             // Should be 22.3.4 - 2017-11-16
@@ -2805,7 +3844,7 @@ export const getNormalizedString = (key: string, dict: Record<string, string>): 
     return getString(key, dict).replaceAll("‘", "'").replaceAll("’", "'").replaceAll("\r\n", " ");
 };
 
-export const getKeyChainItems = ({ KeyChain, ChainStage }: IKeyChainRequest, buildLabel: string): string[] => {
+export const getKeyChainItems = ({ KeyChain, ChainStage }: IKeyChainRequest, buildLabel: string): readonly string[] => {
     const chainStages = getKey(KeyChain, buildLabel)?.chainStages;
     if (!chainStages) {
         throw new Error(`KeyChain ${KeyChain} does not contain chain stages`);
@@ -2829,7 +3868,7 @@ export const getKeyChainItems = ({ KeyChain, ChainStage }: IKeyChainRequest, bui
 export const getLevelKeyRewards = (
     levelKey: string,
     buildLabel: string
-): { levelKeyRewards?: IMissionReward; levelKeyRewards2?: TReward[]; levelMission?: Partial<IRegion> } => {
+): { levelKeyRewards?: IMissionReward; levelKeyRewards2?: readonly TReward[]; levelMission?: Partial<IRegion> } => {
     const key = getKey(levelKey, buildLabel);
 
     const levelKeyRewards = key?.missionReward;
@@ -3014,7 +4053,7 @@ export const getBoosterPack = async (
         version_compare(buildLabel, gameToBuildVersion["18.16.0"]) < 0 &&
         uniqueName == "/Lotus/Types/BoosterPacks/RandomKey"
     ) {
-        const boosterPack: IBoosterPack = {
+        const boosterPack: Mutable<IBoosterPack> = {
             name: "/Lotus/Language/Items/RandomKey",
             description: "/Lotus/Language/Items/RandomKeyDesc",
             icon: "/Lotus/Interface/Icons/Store/OrokinKey.png",
@@ -3129,18 +4168,10 @@ export const getBoosterPack = async (
             "/Lotus/Types/BoosterPacks/GreaterRandomProjection"
         ].includes(uniqueName)
     ) {
-        // PE+ already have latest data - so there is no need to do anything
-        if (version_compare(buildLabel, gameToBuildVersion["42.0.6"]) < 0) {
-            const target = "RandomProjection";
-            const version = await getLegacyDataVersion(target, buildLabel);
-            if (version) {
-                const legacyData = await getLegacyBoosterPackData(target, version);
-                return {
-                    ...ExportBoosterPacks[uniqueName],
-                    ...legacyData
-                };
-            }
-        }
+        return {
+            ...ExportBoosterPacks[uniqueName],
+            ...getLegacyRandomProjectionData(buildLabel)
+        };
     }
     if (
         [
@@ -3262,12 +4293,15 @@ export const getKey = (uniqueName: string, buildLabel: string = BL_LATEST): IKey
     return ExportKeys[uniqueName] ?? supplementalKeys[uniqueName];
 };
 
-export const getMissionDeck = (uniqueName: string): TMissionDeck | undefined => {
+export const getMissionDeck = (uniqueName: string, buildLabel: string): Readonly<TMissionDeck> | undefined => {
     if (
         uniqueName == "/Lotus/Types/Game/MissionDecks/BossMissionRewards/YinYangRewards" &&
-        !(config.serversideQualityOfLife?.tylRegorDropsTwoEquinoxParts ?? true)
+        !shouldDoServerQol("tylRegorDropsTwoEquinoxParts", buildLabel, gameToBuildVersion["42.0.0"])
     ) {
         return preU42YinYangRewards;
+    }
+    if (version_compare(buildLabel, gameToBuildVersion["26.0.0"]) < 0 && uniqueName in preU26SpyMissionDecks) {
+        return preU26SpyMissionDecks[uniqueName];
     }
     return ExportRewards[uniqueName];
 };
@@ -3465,9 +4499,9 @@ export const getRegions = async (buildLabel: string): Promise<Record<string, IRe
     return ExportRegions;
 };
 
-export const isRegionAvailableIn = (key: string, value: IRegion, buildLabel: string): boolean => {
+export const isRegionAvailableIn = (key: string, value: IRegion, buildVersion: number): boolean => {
     // Zeipel, Lua (Rescue)
-    if (version_compare(buildLabel, gameToBuildVersion["32.2.0"]) >= 0) {
+    if (buildVersion >= gameToBuildVersionInt["32.2.0"]) {
         return true;
     }
     if (key == "SolNode307") {
@@ -3475,7 +4509,7 @@ export const isRegionAvailableIn = (key: string, value: IRegion, buildLabel: str
     }
 
     // Apollo, Lua (Disruption)
-    if (version_compare(buildLabel, gameToBuildVersion["25.7.0"]) >= 0) {
+    if (buildVersion >= gameToBuildVersionInt["25.7.0"]) {
         return true;
     }
     if (key == "SolNode308") {
@@ -3483,7 +4517,7 @@ export const isRegionAvailableIn = (key: string, value: IRegion, buildLabel: str
     }
 
     // Kuva Fortress
-    if (version_compare(buildLabel, gameToBuildVersion["19.0.1"]) >= 0) {
+    if (buildVersion >= gameToBuildVersionInt["19.0.1"]) {
         return true;
     }
     if (value.systemIndex == 18) {

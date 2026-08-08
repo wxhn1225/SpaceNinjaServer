@@ -1,6 +1,6 @@
 import type { TInventoryDatabaseDocument } from "../models/inventoryModels/inventoryModel.ts";
 import { Inventory } from "../models/inventoryModels/inventoryModel.ts";
-import { config } from "./configService.ts";
+import { config, shouldDoServerQol } from "./configService.ts";
 import { Types } from "mongoose";
 import type { IInventoryChanges, IBinChanges, IAffiliationMods } from "../types/purchaseTypes.ts";
 import type {
@@ -25,14 +25,13 @@ import type {
     IDialogueDatabase,
     IKubrowPetPrintClient,
     IWeeklyMissionChallengeInfo,
-    IKubrowPetEgg,
     ITauPrequelQuestCustomData,
     ICollectibleEntry,
     TInventorySlot
 } from "../types/inventoryTypes/inventoryTypes.ts";
 import { eInventorySlot, equipmentKeys, slotNames } from "../types/inventoryTypes/inventoryTypes.ts";
 import type { IGenericUpdate, IUpdateNodeIntrosResponse } from "../types/genericUpdateTypes.ts";
-import type { IGoalsProgress, IKeyChainRequest } from "../types/requestTypes.ts";
+import type { IAffiliationChange, IGoalsProgress, IKeyChainRequest } from "../types/requestTypes.ts";
 import { logger } from "../utils/logger.ts";
 import {
     convertInboxMessage,
@@ -46,7 +45,8 @@ import {
     supplementalRecipes,
     supplementalUpgrades,
     U5ModsWeights,
-    U5Modules
+    U5Modules,
+    getDefaultUpgrades
 } from "./itemDataService.ts";
 import type { IFlavourItem, IItemConfig, IItemConfigDatabase } from "../types/inventoryTypes/commonInventoryTypes.ts";
 import type { IDefaultUpgrade, IRegion, ISentinel, TStandingLimitBin } from "warframe-public-export-plus";
@@ -210,12 +210,7 @@ const setupAntique = (
         throw new Error(`unknown antique: ${weaponType}`);
     }
 
-    inventory.OneTimePurchases ??= [];
-    if (!inventory.OneTimePurchases.includes(weaponType)) {
-        inventory.OneTimePurchases.push(weaponType);
-        inventoryChanges.OneTimePurchases ??= [];
-        inventoryChanges.OneTimePurchases.push(weaponType);
-    }
+    handleOneTimePurchasable(inventory, weaponType, inventoryChanges);
 
     if (!inventory.FocusUpgrades.some(x => x.ItemType === meta.focusAbility)) {
         inventory.FocusUpgrades.push({ ItemType: meta.focusAbility });
@@ -257,7 +252,7 @@ export const createInventory = async (
             Ships: [defaultItemReferences.ship]
         });
 
-        inventory.LibraryAvailableDailyTaskInfo = createLibraryDailyTask();
+        inventory.LibraryAvailableDailyTaskInfo = createLibraryDailyTask(BL_LATEST);
         inventory.RewardSeed = generateRewardSeed();
         inventory.DuviriInfo = {
             Seed: generateRewardSeed(),
@@ -330,7 +325,11 @@ export const addStartingGear = async (
     const inventoryChanges: IInventoryChanges = {};
     addEquipment(inventory, "LongGuns", LongGuns[0].ItemType, { IsNew: false }, inventoryChanges);
     addEquipment(inventory, "Pistols", Pistols[0].ItemType, { IsNew: false }, inventoryChanges);
-    combineInventoryChanges(inventoryChanges, await addItem(inventory, Melee[0].ItemType)); // defaultUpgrades need to respected because as of U38.5, Skana & Bo come with stances by default.
+    if (shouldDoServerQol("tutorialGivesStanceMods", buildLabel, gameToBuildVersion["38.5.0"])) {
+        combineInventoryChanges(inventoryChanges, await addItem(inventory, Melee[0].ItemType)); // This respects defaultUpgrades
+    } else {
+        addEquipment(inventory, "Melee", Melee[0].ItemType, { IsNew: false }, inventoryChanges);
+    }
     await addPowerSuit(inventory, Suits[0].ItemType, { IsNew: false }, buildLabel, inventoryChanges);
     addEquipment(
         inventory,
@@ -543,26 +542,35 @@ export const addItem = async (
 
     // Strict typing
     if (typeName in ExportRecipes || typeName in supplementalRecipes) {
-        const recipeChanges = [
+        const inventoryChanges: IInventoryChanges = {};
+        inventoryChanges.Recipes = [
             {
                 ItemType: typeName,
                 ItemCount: quantity
             } satisfies ITypeCount
         ];
-        addRecipes(inventory, recipeChanges);
-        return {
-            Recipes: recipeChanges
-        };
+        if (
+            (typeName in ExportRecipes && ExportRecipes[typeName].oneTimePurchasable) ||
+            (typeName in supplementalRecipes && supplementalRecipes[typeName].oneTimePurchasable)
+        ) {
+            handleOneTimePurchasable(inventory, typeName, inventoryChanges);
+        }
+        addRecipes(inventory, inventoryChanges.Recipes);
+        return inventoryChanges;
     }
     if (typeName in ExportResources) {
+        const inventoryChanges: IInventoryChanges = {};
+        if (ExportResources[typeName].oneTimePurchasable) {
+            handleOneTimePurchasable(inventory, typeName, inventoryChanges);
+        }
         if (ExportResources[typeName].productCategory == "MiscItems") {
-            const miscItemChanges = [
+            inventoryChanges.MiscItems = [
                 {
                     ItemType: typeName,
                     ItemCount: quantity
                 } satisfies IMiscItem
             ];
-            addMiscItems(inventory, miscItemChanges);
+            addMiscItemsComplex(inventory, inventoryChanges.MiscItems);
 
             if (
                 typeName == "/Lotus/Types/Game/KubrowPet/Eggs/KubrowEgg" &&
@@ -578,69 +586,61 @@ export const addItem = async (
                         ?.ItemCount ?? 0,
                     PRE_U40_MAX_KUBROW_EGGS
                 );
-                const changes: IKubrowPetEgg[] = [];
+                inventoryChanges.KubrowPetEggs ??= [];
+                delete inventoryChanges.MiscItems;
                 for (let i = 0; i != quantity; ++i) {
-                    changes.push({
+                    inventoryChanges.KubrowPetEggs.push({
                         ItemType: "/Lotus/Types/Game/KubrowPet/Eggs/KubrowEgg",
                         ExpirationDate: toMongoDate2(2000000000000, buildLabel),
                         ItemId: toOid2((idBase + i).toString().padStart(24, "0"), buildLabel)
                     });
                 }
-                return { KubrowPetEggs: changes };
             }
 
-            return {
-                MiscItems: miscItemChanges
-            };
+            return inventoryChanges;
         } else if (ExportResources[typeName].productCategory == "FusionTreasures") {
-            const fusionTreasureChanges = [
+            inventoryChanges.FusionTreasures = [
                 {
                     ItemType: typeName,
                     ItemCount: quantity,
                     Sockets: 0
                 } satisfies IFusionTreasure
             ];
-            addFusionTreasures(inventory, fusionTreasureChanges);
-            return {
-                FusionTreasures: fusionTreasureChanges
-            };
+            addFusionTreasures(inventory, inventoryChanges.FusionTreasures);
+            return inventoryChanges;
         } else if (ExportResources[typeName].productCategory == "Ships") {
             if (quantity != 1) {
                 throw new Error(`unexpected acquisition quantity of Ships: got ${quantity}, expected 1`);
             }
             const oid = await createShip(inventory.accountOwnerId, typeName);
             inventory.Ships.push(oid);
-            return {
-                Ships: [
-                    {
-                        ItemId: { $oid: oid.toString() },
-                        ItemType: typeName
-                    }
-                ]
-            };
+            inventoryChanges.Ships = [
+                {
+                    ItemId: { $oid: oid.toString() },
+                    ItemType: typeName
+                }
+            ];
+            return inventoryChanges;
         } else if (ExportResources[typeName].productCategory == "CrewShips") {
             if (quantity != 1) {
                 throw new Error(`unexpected acquisition quantity of CrewShips: got ${quantity}, expected 1`);
             }
-            return {
-                ...(await addCrewShip(inventory, typeName)),
-                // fix to unlock railjack modding, item bellow supposed to be obtained from archwing quest
-                // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-                ...(!inventory.CrewShipHarnesses?.length
-                    ? addCrewShipHarness(inventory, "/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness")
-                    : {})
-            };
+            await addCrewShip(inventory, typeName, inventoryChanges);
+            // fix to unlock railjack modding, item bellow supposed to be obtained from archwing quest
+            // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+            if (!inventory.CrewShipHarnesses?.length) {
+                addCrewShipHarness(inventory, "/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness", inventoryChanges);
+            }
+            return inventoryChanges;
         } else if (ExportResources[typeName].productCategory == "ShipDecorations") {
-            const changes = [
+            inventoryChanges.ShipDecorations = [
                 {
                     ItemType: typeName,
                     ItemCount: quantity
                 } satisfies IMiscItem
             ];
-            addShipDecorations(inventory, changes);
-            return {
-                ShipDecorations: changes
-            };
+            addShipDecorations(inventory, inventoryChanges.ShipDecorations);
+            return inventoryChanges;
         } else {
             throw new Error(`unknown product category: ${ExportResources[typeName].productCategory}`);
         }
@@ -769,6 +769,10 @@ export const addItem = async (
     }
     if (typeName in ExportWeapons) {
         const weapon = ExportWeapons[typeName];
+        const inventoryChanges: IInventoryChanges = {};
+        if (weapon.oneTimePurchasable) {
+            handleOneTimePurchasable(inventory, typeName, inventoryChanges);
+        }
         if (weapon.totalDamage != 0) {
             if (quantity != 1) {
                 throw new Error(
@@ -816,7 +820,6 @@ export const addItem = async (
                 defaultOverwrites.UpgradeFingerprint = JSON.stringify(targetFingerprintObj.UpgradeFingerprint);
                 defaultOverwrites.ItemName = targetFingerprintObj.Name;
             }
-            const inventoryChanges: IInventoryChanges = {};
             defaultOverwrites.Configs = applyDefaultUpgrades(inventory, weapon.defaultUpgrades, inventoryChanges);
             if (
                 weapon.bayonetOtherWeaponType && // Is this a bayonet?
@@ -858,11 +861,14 @@ export const addItem = async (
             }
             const targetFingerprintObj = JSON.parse(targetFingerprint) as INemesisPetTargetFingerprint;
             const head = targetFingerprintObj.Parts[0];
-            const inventoryChanges: IInventoryChanges = {};
             const defaultOverwrites: Partial<IEquipmentDatabase> = {
                 ModularParts: targetFingerprintObj.Parts,
                 ItemName: targetFingerprintObj.Name,
-                Configs: applyDefaultUpgrades(inventory, ExportWeapons[head].defaultUpgrades, inventoryChanges)
+                Configs: applyDefaultUpgrades(
+                    inventory,
+                    getDefaultUpgrades(targetFingerprintObj.Parts),
+                    inventoryChanges
+                )
             };
             const itemType = {
                 "/Lotus/Types/Friendly/Pets/ZanukaPets/ZanukaPetParts/ZanukaPetPartHeadA":
@@ -872,6 +878,7 @@ export const addItem = async (
                 "/Lotus/Types/Friendly/Pets/ZanukaPets/ZanukaPetParts/ZanukaPetPartHeadC":
                     "/Lotus/Types/Friendly/Pets/ZanukaPets/ZanukaPetCPowerSuit"
             }[head] as string;
+            giveMoaPetDefaultWeapon(inventory, itemType, premiumPurchase, inventoryChanges);
             return {
                 ...inventoryChanges,
                 ...addEquipment(inventory, "MoaPets", itemType, defaultOverwrites),
@@ -879,16 +886,14 @@ export const addItem = async (
             };
         } else {
             // Modular weapon parts
-            const miscItemChanges = [
+            inventoryChanges.MiscItems = [
                 {
                     ItemType: typeName,
                     ItemCount: quantity
                 } satisfies IMiscItem
             ];
-            addMiscItems(inventory, miscItemChanges);
-            return {
-                MiscItems: miscItemChanges
-            };
+            addMiscItems(inventory, inventoryChanges.MiscItems);
+            return inventoryChanges;
         }
     }
     if (typeName in ExportRailjackWeapons) {
@@ -1368,7 +1373,7 @@ export const addItem = async (
 
 export const addItems = async (
     inventory: TInventoryDatabaseDocument,
-    items: ITypeCount[] | string[],
+    items: readonly ITypeCount[] | readonly string[],
     inventoryChanges: IInventoryChanges = {}
 ): Promise<IInventoryChanges> => {
     let inventoryDelta;
@@ -1385,7 +1390,7 @@ export const addItems = async (
 
 export const applyDefaultUpgrades = (
     inventory: TInventoryDatabaseDocument,
-    defaultUpgrades: IDefaultUpgrade[] | undefined,
+    defaultUpgrades: readonly IDefaultUpgrade[] | undefined,
     inventoryChanges: IInventoryChanges
 ): IItemConfigDatabase[] => {
     const modsToGive: IRawUpgrade[] = [];
@@ -1413,6 +1418,23 @@ export const applyDefaultUpgrades = (
         }
     }
     return configs;
+};
+
+export const giveMoaPetDefaultWeapon = (
+    inventory: TInventoryDatabaseDocument,
+    moaPetsItemType: string,
+    premiumPurchase: boolean,
+    inventoryChanges: IInventoryChanges
+): void => {
+    const weapon = ExportSentinels[moaPetsItemType].defaultWeapon;
+    if (weapon) {
+        const category = ExportWeapons[weapon].productCategory;
+        addEquipment(inventory, category, weapon, undefined, inventoryChanges);
+        combineInventoryChanges(
+            inventoryChanges,
+            occupySlot(inventory, productCategoryToInventoryBin(category)!, premiumPurchase)
+        );
+    }
 };
 
 //TODO: maybe genericMethod for all the add methods, they share a lot of logic
@@ -1885,9 +1907,9 @@ const updateStandingLimit = (
 };
 
 export const eStandingSource = {
-    Medallion: 0,
-    Mission: 1, // in mission report, the client provides both the affiliation & bin changes, so when using this source with addStanding, it does not update the daily cap.
-    Misc: 2
+    Medallion: 0b101, // Effect on daily cap depends on syndicate. Propagates to aligned syndicates.
+    Alignment: 0b010, // Applies & updates daily cap. Does not propagate to aligned syndicates (to avoid infinite recursion).
+    Misc: 0b011 // Applies & updates daily cap. Propagates to aligned syndicates.
 };
 type TStandingSource = (typeof eStandingSource)[keyof typeof eStandingSource];
 
@@ -1914,10 +1936,7 @@ export const addStanding = async (
         gainedStanding = -71000 - syndicate.Standing;
     }
 
-    if (
-        source == eStandingSource.Misc ||
-        (source == eStandingSource.Medallion && syndicateMeta.medallionsCappedByDailyLimit)
-    ) {
+    if ((source == eStandingSource.Medallion && syndicateMeta.medallionsCappedByDailyLimit) || source & 0b010) {
         if (gainedStanding > getStandingLimit(inventory, syndicateMeta.dailyLimitBin)) {
             gainedStanding = getStandingLimit(inventory, syndicateMeta.dailyLimitBin);
         }
@@ -1932,9 +1951,16 @@ export const addStanding = async (
     affiliationMods.push(affiliationMod);
 
     if (syndicateMeta.alignments) {
-        if (source != eStandingSource.Mission) {
+        if (source & 0b001) {
             for (const [tag, factor] of Object.entries(syndicateMeta.alignments)) {
-                await addStanding(inventory, buildLabel, tag, gainedStanding * factor, affiliationMods, source);
+                await addStanding(
+                    inventory,
+                    buildLabel,
+                    tag,
+                    gainedStanding * factor,
+                    affiliationMods,
+                    eStandingSource.Alignment
+                );
             }
         } else {
             while (syndicate.Standing < getMinStanding(syndicateMeta, syndicate.Title ?? 0)) {
@@ -2012,6 +2038,14 @@ export const updateGeneric = async (
             inventoryChanges.ShipDecorations = [
                 {
                     ItemType: "/Lotus/Types/Items/ShipDecos/TauGrineerLancerBobbleHead",
+                    ItemCount: 1
+                }
+            ];
+            addShipDecorations(inventory, inventoryChanges.ShipDecorations);
+        } else if (node == "TC2026") {
+            inventoryChanges.ShipDecorations = [
+                {
+                    ItemType: "/Lotus/Types/Items/ShipDecos/LisetPropCleaningDroneGrineer",
                     ItemCount: 1
                 }
             ];
@@ -2451,8 +2485,9 @@ export const applyClientEquipmentUpdates = <K extends TEquipmentKey>(
     });
 };
 
+// May not be used for adding argon or void traces (subtracting these is fine).
 export const addMiscItem = (
-    inventory: Pick<TInventoryDatabaseDocument, "MiscItems" | "FoundToday">,
+    inventory: Pick<TInventoryDatabaseDocument, "MiscItems">,
     type: string,
     count: number,
     inventoryChanges: IInventoryChanges = {}
@@ -2467,8 +2502,9 @@ export const addMiscItem = (
     combineInventoryChanges(inventoryChanges, { MiscItems: miscItemChanges });
 };
 
+// May not be used for adding argon or void traces (subtracting these is fine).
 export const addMiscItems = (
-    inventory: Pick<TInventoryDatabaseDocument, "MiscItems" | "FoundToday">,
+    inventory: Pick<TInventoryDatabaseDocument, "MiscItems">,
     itemsArray: IMiscItem[]
 ): void => {
     const { MiscItems } = inventory;
@@ -2485,18 +2521,59 @@ export const addMiscItems = (
 
         MiscItems[itemIndex].ItemCount += ItemCount;
 
-        if (ItemType == "/Lotus/Types/Items/MiscItems/ArgonCrystal" && ItemCount > 0) {
-            inventory.FoundToday ??= [];
-            let foundTodayIndex = inventory.FoundToday.findIndex(x => x.ItemType == ItemType);
-            if (foundTodayIndex == -1) {
-                foundTodayIndex = inventory.FoundToday.push({ ItemType, ItemCount: 0 }) - 1;
-            }
-            inventory.FoundToday[foundTodayIndex].ItemCount += ItemCount;
-            if (inventory.FoundToday[foundTodayIndex].ItemCount <= 0) {
-                inventory.FoundToday.splice(foundTodayIndex, 1);
-            }
-            if (inventory.FoundToday.length == 0) {
-                inventory.FoundToday = undefined;
+        if (MiscItems[itemIndex].ItemCount == 0) {
+            MiscItems.splice(itemIndex, 1);
+        } else if (MiscItems[itemIndex].ItemCount < 0) {
+            throw new Error(
+                `Cannot remove ${ItemCount * -1}x ${ItemType} from MiscItems, would be left with ${MiscItems[itemIndex].ItemCount}`
+            );
+        }
+    });
+};
+
+// Correctly handles acquisition of argon and void traces.
+export const addMiscItemsComplex = (
+    inventory: Pick<TInventoryDatabaseDocument, "MiscItems" | "FoundToday" | "PlayerLevel" | "spoofMasteryRank">,
+    itemsArray: IMiscItem[]
+): void => {
+    const { MiscItems } = inventory;
+
+    itemsArray.forEach(({ ItemCount, ItemType }) => {
+        if (ItemCount == 0) {
+            return;
+        }
+
+        let itemIndex = MiscItems.findIndex(x => x.ItemType === ItemType);
+        if (itemIndex == -1) {
+            itemIndex = MiscItems.push({ ItemType, ItemCount: 0 }) - 1;
+        }
+
+        MiscItems[itemIndex].ItemCount += ItemCount;
+
+        if (ItemCount > 0) {
+            if (ItemType == "/Lotus/Types/Items/MiscItems/ArgonCrystal") {
+                inventory.FoundToday ??= [];
+                let foundTodayIndex = inventory.FoundToday.findIndex(x => x.ItemType == ItemType);
+                if (foundTodayIndex == -1) {
+                    foundTodayIndex = inventory.FoundToday.push({ ItemType, ItemCount: 0 }) - 1;
+                }
+                inventory.FoundToday[foundTodayIndex].ItemCount += ItemCount;
+                if (inventory.FoundToday[foundTodayIndex].ItemCount <= 0) {
+                    inventory.FoundToday.splice(foundTodayIndex, 1);
+                }
+                if (inventory.FoundToday.length == 0) {
+                    inventory.FoundToday = undefined;
+                }
+            } else if (ItemType == "/Lotus/Types/Items/MiscItems/VoidTearDrop") {
+                const masteryRank =
+                    inventory.spoofMasteryRank && inventory.spoofMasteryRank >= 0
+                        ? inventory.spoofMasteryRank
+                        : inventory.PlayerLevel;
+                const maxVoidTraces = 100 + masteryRank * 50;
+                if (MiscItems[itemIndex].ItemCount > maxVoidTraces) {
+                    MiscItems[itemIndex].ItemCount = maxVoidTraces;
+                    logger.debug(`capped void traces to ${maxVoidTraces} for mastery rank ${masteryRank}`);
+                }
             }
         }
 
@@ -2694,7 +2771,7 @@ for (const path of Object.keys(ExportChallenges)) {
 }
 
 export const addChallenges = async (
-    buildLabel: string,
+    buildVersion: number,
     inventory: TInventoryDatabaseDocument,
     ChallengeProgress: IChallengeProgress[],
     SeasonChallengeCompletions?: ISeasonChallenge[],
@@ -2756,7 +2833,7 @@ export const addChallenges = async (
             }
 
             const meta = ExportChallenges[challenge.challenge];
-            const nightwaveSyndicateTag = getNightwaveSyndicateTag(buildLabel);
+            const nightwaveSyndicateTag = getNightwaveSyndicateTag(buildVersion);
             logger.debug("Completed season challenge", {
                 uniqueName: challenge.challenge,
                 syndicateTag: nightwaveSyndicateTag,
@@ -2796,6 +2873,31 @@ export const addCalendarProgress = (inventory: TInventoryDatabaseDocument, value
     checkCalendarAutoAdvance(inventory, currentSeason);
 };
 
+export const resetKahlWeeklyMission = (
+    inventory: Pick<TInventoryDatabaseDocument, "Affiliations">,
+    value: string
+): void => {
+    const currentWeek = Math.trunc((Date.now() - KAHL_EPOCH) / unixTimesInMs.week);
+    const kahl = inventory.Affiliations.find(x => x.Tag == "KahlSyndicate");
+    if (kahl && kahl.WeeklyMissions) {
+        const index = kahl.WeeklyMissions.findIndex(i => i.WeekCount == Number(value.slice("KahlSyndicate_".length)));
+        if (index !== -1) {
+            logger.debug(`kahl weekly mission completed, handling weekly reset`);
+            kahl.WeeklyMissions[index].CompletedMission = true;
+            if (kahl.WeeklyMissions.findIndex(i => i.WeekCount == currentWeek + 1) == -1) {
+                kahl.WeeklyMissions.splice(0, kahl.WeeklyMissions.length, kahl.WeeklyMissions[index]);
+                kahl.WeeklyMissions.push({
+                    MissionIndex: kahl.WeeklyMissions[kahl.WeeklyMissions.length - 1].MissionIndex + 1,
+                    CompletedMission: false,
+                    JobManifest: "/Lotus/Syndicates/Kahl/KahlJobManifestVersionThree",
+                    Challenges: [],
+                    WeekCount: currentWeek + 1
+                });
+            }
+        }
+    }
+};
+
 export const addKahlProgress = (
     inventory: Pick<TInventoryDatabaseDocument, "Affiliations" | "MiscItems">,
     value: IWeeklyMissionChallengeInfo[],
@@ -2804,9 +2906,9 @@ export const addKahlProgress = (
     for (const info of value) {
         let stockEarned = 0;
         const kahl = inventory.Affiliations.find(x => x.Tag == info.Syndicate)!;
-        const mission = kahl.WeeklyMissions![kahl.WeeklyMissions!.length - 1];
+        const mission = kahl.WeeklyMissions!.find(i => i.WeekCount == info.WeekCount)!;
         if (info.ResetChallenges) {
-            mission.CompletedMission = true;
+            mission.ChallengesReset = true;
         }
         for (const challenge of info.CompletedChallenges) {
             if (mission.Challenges.indexOf(challenge) == -1) {
@@ -2831,7 +2933,8 @@ export const addMissionComplete = (
         if (Completes && Tier) {
             Missions[itemIndex].Tier = Tier;
         }
-    } else {
+    } else if (Tag !== "") {
+        //Prevent "Chains of Harrow" pushing "Tag":"" into inventory.Missions displaying incorrect steel path progress
         Missions.push({ Tag, Completes });
     }
 };
@@ -2864,6 +2967,27 @@ export const setBooster = (ItemType: string, expiryTimeSecs: number, inventory: 
     }
 };
 
+export const updateSyndicate = (
+    inventory: Pick<TInventoryDatabaseDocument, "Affiliations">,
+    syndicateUpdate: IAffiliationChange[]
+): void => {
+    for (const affiliation of syndicateUpdate) {
+        const syndicate = inventory.Affiliations.find(x => x.Tag == affiliation.Tag);
+        if (syndicate !== undefined) {
+            syndicate.Standing += affiliation.Standing;
+            syndicate.Title = syndicate.Title === undefined ? affiliation.Title : syndicate.Title + affiliation.Title;
+        } else {
+            inventory.Affiliations.push({
+                Standing: affiliation.Standing,
+                Title: affiliation.Title,
+                Tag: affiliation.Tag,
+                FreeFavorsEarned: [],
+                FreeFavorsUsed: []
+            });
+        }
+    }
+};
+
 /**
  * @returns object with inventory keys of changes or empty object when no items were added
  */
@@ -2890,12 +3014,17 @@ export const addKeyChainItems = async (
     return inventoryChanges;
 };
 
-export const createLibraryDailyTask = (): ILibraryDailyTaskInfo => {
+export const createLibraryDailyTask = (buildLabel: string): ILibraryDailyTaskInfo => {
     const enemyTypes = getRandomElement(libraryDailyTasks)!;
     const enemyAvatar = ExportEnemies.avatars[enemyTypes[0]];
     const scansRequired = getRandomInt(2, 4);
-    const rewardQuantityMultiplier =
-        (config.serversideQualityOfLife?.doubleDailySynthesisEndoReward ?? true) ? 2.5 : 1.25;
+    const rewardQuantityMultiplier = shouldDoServerQol(
+        "doubleDailySynthesisEndoReward",
+        buildLabel,
+        gameToBuildVersion["22.13.4"] // change actually made in 22.13.3
+    )
+        ? 2.5
+        : 1.25;
     return {
         EnemyTypes: enemyTypes,
         EnemyLocTag: enemyAvatar.name,
@@ -2946,6 +3075,12 @@ export const cleanupInventory = (inventory: TInventoryDatabaseDocument): void =>
         logger.debug(`KahlSyndicate seems broken, removing it and setting up again`);
         inventory.Affiliations.splice(index, 1);
         setupKahlSyndicate(inventory);
+    }
+
+    index = inventory.Missions.findIndex(x => x.Tag == "");
+    if (index != -1) {
+        inventory.Missions.splice(index, 1);
+        logger.debug(`removed mission completion of ""`);
     }
 
     const set = new Set<string>();
@@ -3063,6 +3198,28 @@ export const cleanupInventory = (inventory: TInventoryDatabaseDocument): void =>
     // Fix WeeklyGuildVaultBonusInfo
     if (inventory.WeeklyGuildVaultBonusInfo && !Array.isArray(inventory.WeeklyGuildVaultBonusInfo)) {
         inventory.WeeklyGuildVaultBonusInfo = [inventory.WeeklyGuildVaultBonusInfo];
+    }
+
+    if (inventory.PeriodicMissionCompletions.some(x => x.tag.startsWith("TreasureHunt"))) {
+        const challenge = inventory.ChallengeProgress.find(x => x.Name == "MCCompleteTreasureHunt");
+        if (challenge) {
+            if (challenge.Progress != 1) {
+                challenge.Progress = 1;
+                logger.debug("fixed broken MCCompleteTreasureHunt challenge");
+            }
+        } else {
+            inventory.ChallengeProgress.push({
+                Name: "MCCompleteTreasureHunt",
+                Progress: 1
+            });
+            logger.debug("pushed MCCompleteTreasureHunt challenge because we alredy completed Treasure Hunt in past");
+        }
+    }
+
+    for (const challenge of inventory.ChallengeProgress) {
+        if (challenge.Completed?.length === 0) {
+            challenge.Completed = undefined;
+        }
     }
 };
 
@@ -3449,6 +3606,7 @@ const steelPathSystems: [number, string][] = [
     [16, "Deimos"],
     [17, "Lua"],
     [18, "KuvaFortress"],
+    [20, "DeepSpace"],
     [21, "Zariman"],
     [22, "Duviri"],
     [23, "1999"],
@@ -3456,7 +3614,15 @@ const steelPathSystems: [number, string][] = [
 ];
 
 const isRequiredForSteelPathTrophy = (region: IRegion): boolean => {
-    return region.missionType != "MT_RAILJACK" && region.missionType != "MT_PVP";
+    return region.missionType != "MT_PVP";
+};
+
+const isRequiredForRailjackSteelPathTrophy = (region: IRegion): boolean => {
+    return (
+        region.systemIndex != 6 && // ash & garuda nodes
+        !region.hidden && // nemesis nodes
+        region.maxEnemyLevel != 1 // freeroam node
+    );
 };
 
 export const ensureUserHasSteelPathRewards = async (
@@ -3472,8 +3638,11 @@ export const ensureUserHasSteelPathRewards = async (
 
     const eligibleSystems = new Set<number>(steelPathSystems.map(x => x[0]));
     for (const [tag, region] of Object.entries(ExportRegions)) {
-        if (!completedNodes.has(tag) && isRequiredForSteelPathTrophy(region)) {
-            eligibleSystems.delete(region.systemIndex);
+        if (!completedNodes.has(tag)) {
+            const isRailjack = region.missionType == "MT_RAILJACK";
+            if (isRailjack ? isRequiredForRailjackSteelPathTrophy(region) : isRequiredForSteelPathTrophy(region)) {
+                eligibleSystems.delete(isRailjack ? 20 : region.systemIndex);
+            }
         }
     }
 
@@ -3735,6 +3904,22 @@ export const processGoalProgressUpdates = async (
             }
         }
     }
+};
+
+export const handleOneTimePurchasable = (
+    inventory: Pick<TInventoryDatabaseDocument, "OneTimePurchases">,
+    typeName: string,
+    inventoryChanges: IInventoryChanges = {}
+): IInventoryChanges => {
+    inventory.OneTimePurchases ??= [];
+    if (!inventory.OneTimePurchases.includes(typeName)) {
+        inventory.OneTimePurchases.push(typeName);
+        inventoryChanges.OneTimePurchases ??= [];
+        inventoryChanges.OneTimePurchases.push(typeName);
+    } else {
+        logger.warn(`${typeName} is already in OneTimePurchases`);
+    }
+    return inventoryChanges;
 };
 
 const goalMessagesByKey: Record<

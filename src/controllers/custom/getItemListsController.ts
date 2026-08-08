@@ -40,13 +40,14 @@ import supplementalDict from "../../../static/fixed_responses/supplementalDict/i
 import varzia from "../../constants/varzia.ts";
 import suitDefaultUpgrades from "../../constants/suitDefaultUpgrades.ts";
 import { pseudoRecipeToOwnedRecipeMap } from "../../services/foundryService.ts";
+import { nightwaveTagToSeasonName } from "../../services/worldStateService.ts";
 
 interface ListedItem {
     uniqueName: string;
     name: string;
     subtype?: string;
     fusionLimit?: number;
-    exalted?: string[];
+    exalted?: readonly string[];
     badReason?: "starter" | "frivolous" | "notraw";
     partType?: string;
     chainLength?: number;
@@ -88,6 +89,7 @@ interface ItemLists {
     WeaponSkins: ListedItem[];
     MissionTypes: ListedItem[];
     Nodes: ListedItem[];
+    NightwaveTags: ListedItem[];
     AdditionalDict: ListedItem[];
     //circuitGameModes: ListedItem[];
     blueprintAndItem: string;
@@ -135,6 +137,7 @@ const getItemListsController: RequestHandler = (req, response) => {
         WeaponSkins: [],
         MissionTypes: [],
         Nodes: [],
+        NightwaveTags: [],
         AdditionalDict: [],
         /*circuitGameModes: [
             {
@@ -175,12 +178,14 @@ const getItemListsController: RequestHandler = (req, response) => {
         ...Object.values(ExportDojoRecipes.decos).flatMap(d => d.ingredients.map(i => i.ItemType))
     ]);
     for (const [uniqueName, item] of Object.entries(ExportWarframes)) {
-        res[item.productCategory].push({
-            uniqueName,
-            name: getString(item.name, lang),
-            exalted: item.exalted,
-            maxLevelCap: item.maxLevelCap
-        });
+        if (item.productCategory != "SpecialItems") {
+            res[item.productCategory].push({
+                uniqueName,
+                name: getString(item.name, lang),
+                exalted: item.exalted,
+                maxLevelCap: item.maxLevelCap
+            });
+        }
         item.abilities.forEach(ability => {
             if (!res.Abilities.some(x => x.uniqueName == ability.uniqueName)) {
                 res.Abilities.push({
@@ -607,6 +612,14 @@ const getItemListsController: RequestHandler = (req, response) => {
             upgrades: mod.upgrades
         });
     }
+
+    for (const [uniqueName, name] of Object.entries(nightwaveTagToSeasonName)) {
+        res.NightwaveTags.push({
+            uniqueName,
+            name: getString(name, lang) || name
+        });
+    }
+
     for (const uniqueName of supplementalDict) {
         res.AdditionalDict.push({
             uniqueName,

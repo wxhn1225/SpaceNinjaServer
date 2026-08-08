@@ -62,7 +62,7 @@ import {
     version_compare
 } from "../../helpers/inventoryHelpers.ts";
 import { Inbox } from "../../models/inboxModel.ts";
-import { KAHL_EPOCH, unixTimesInMs } from "../../constants/timeConstants.ts";
+import { unixTimesInMs } from "../../constants/timeConstants.ts";
 import { DailyDeal } from "../../models/worldStateModel.ts";
 import { eEquipmentFeatures } from "../../types/equipmentTypes.ts";
 import { generateRewardSeed } from "../../services/rngService.ts";
@@ -75,6 +75,7 @@ import { supplementalSuits } from "../../services/itemDataService.ts";
 import suitDefaultUpgrades from "../../constants/suitDefaultUpgrades.ts";
 import type { ITypeCount } from "../../types/commonTypes.ts";
 import { sendWsBroadcastToWebui } from "../../services/wsService.ts";
+import { wikiDateToBuildVersion } from "../../helpers/versionHelper.ts";
 
 export const inventoryController: RequestHandler = async (request, response) => {
     const account = await getAccountForRequest(request);
@@ -96,7 +97,7 @@ export const inventoryController: RequestHandler = async (request, response) => 
             inventory.TradesRemaining += 2;
         }
 
-        inventory.LibraryAvailableDailyTaskInfo = createLibraryDailyTask();
+        inventory.LibraryAvailableDailyTaskInfo = createLibraryDailyTask(buildLabel);
 
         if (inventory.NextRefill) {
             const lastLoginDay = Math.trunc(inventory.NextRefill.getTime() / 86400000) - 1;
@@ -157,31 +158,6 @@ export const inventoryController: RequestHandler = async (request, response) => 
             for (const suit of inventory.Suits) {
                 if (suit.ExtraRemaining !== undefined) {
                     suit.ExtraRemaining = undefined;
-                }
-            }
-
-            // Handle weekly reset
-            const lastLoginWeek = Math.trunc(
-                (inventory.NextRefill.getTime() - (86400000 + KAHL_EPOCH)) / unixTimesInMs.week
-            );
-            const currentWeek = Math.trunc((Date.now() - KAHL_EPOCH) / unixTimesInMs.week);
-            if (lastLoginWeek != currentWeek) {
-                const kahl = inventory.Affiliations.find(x => x.Tag == "KahlSyndicate");
-                if (kahl && kahl.WeeklyMissions) {
-                    const mission = kahl.WeeklyMissions[kahl.WeeklyMissions.length - 1];
-                    if (mission.CompletedMission) {
-                        if (kahl.WeeklyMissions.length == 2) {
-                            kahl.WeeklyMissions.splice(0, 1);
-                        }
-                        mission.ChallengesReset = true;
-                        kahl.WeeklyMissions.push({
-                            MissionIndex: mission.MissionIndex + 1,
-                            CompletedMission: false,
-                            JobManifest: "/Lotus/Syndicates/Kahl/KahlJobManifestVersionThree",
-                            Challenges: [],
-                            WeekCount: currentWeek
-                        });
-                    }
                 }
             }
         }
@@ -281,7 +257,7 @@ export const inventoryController: RequestHandler = async (request, response) => 
         }
         if (invasion.Completed) {
             let factionSidedWith: string | undefined;
-            let battlePay: ICountedItem[] | undefined;
+            let battlePay: readonly ICountedItem[] | undefined;
             if (qi.AttackerScore >= 3) {
                 factionSidedWith = invasion.Faction;
                 battlePay = invasion.AttackerReward.countedItems;
@@ -346,6 +322,16 @@ export const inventoryController: RequestHandler = async (request, response) => 
         }
     }
     await handleTauMemories(inventory);
+
+    if (
+        inventory.QuestKeys.some(
+            q => q.ItemType === "/Lotus/Types/Keys/JadeShadows/JadeShadowQuestKeyChain" && q.Completed == true
+        ) &&
+        !inventory.NodeIntrosCompleted.some(i => i.startsWith("BabyName_"))
+    ) {
+        inventory.NodeIntrosCompleted.push("BabyName_A");
+        logger.debug(`forcing baby name to Sirius`);
+    }
 
     if (version_compare(buildLabel, gameToBuildVersion["15.0.0"]) < 0) {
         const suitTypes = inventory.Suits.map(s => s.ItemType);
@@ -497,7 +483,8 @@ export const getInventoryResponse = async (
             "/Lotus/Types/Items/Events/TennoConRelay2022EarlyAccess",
             "/Lotus/Types/Items/Events/TennoConRelay2023EarlyAccess",
             "/Lotus/Types/Items/Events/TennoConRelay2024EarlyAccess",
-            "/Lotus/Types/Items/Events/TennoConRelay2025EarlyAccess"
+            "/Lotus/Types/Items/Events/TennoConRelay2025EarlyAccess",
+            "/Lotus/Types/Items/Events/TennoConRelay2026EarlyAccess"
         ].forEach(uniqueName => {
             if (!inventoryResponse.FlavourItems.some(x => x.ItemType == uniqueName)) {
                 inventoryResponse.FlavourItems.push({ ItemType: uniqueName });
@@ -756,13 +743,8 @@ export const getInventoryResponse = async (
             if (!introducedAt) {
                 return false;
             }
-            const date = new Date(introducedAt * 1000);
-            return (
-                version_compare(
-                    buildLabel,
-                    `${date.getUTCFullYear()}.${date.getUTCMonth()}.${date.getUTCDate()}.${date.getUTCHours()}.${date.getUTCMinutes()}`
-                ) >= 0
-            );
+            const introducedAtBuildVersion = wikiDateToBuildVersion(introducedAt);
+            return version_compare(buildLabel, introducedAtBuildVersion) >= 0;
         });
         if (prevLength != inventoryResponse.XPInfo.length) {
             logger.debug(`omitting mastery info for ${prevLength - inventoryResponse.XPInfo.length} item(s)`);
@@ -803,7 +785,8 @@ export const getInventoryResponse = async (
             }
         }
     }
-    if (version_compare(buildLabel, gameToBuildVersion["18.18.0"]) < 0) {
+    // Deferring ids conversions for upgrades & skins for pre-U18.18 clients
+    if (version_compare(buildLabel, gameToBuildVersion["18.18.0"]) >= 0) {
         for (const upgrade of inventoryResponse.Upgrades) {
             toLegacyOid(upgrade.ItemId);
         }
@@ -869,7 +852,7 @@ export const getInventoryResponse = async (
         return inventoryResponse;
     }
     for (const upgrade of inventoryResponse.Upgrades) {
-        toLegacyOid(upgrade.ItemId);
+        toLegacyOid(upgrade.ItemId); // deferred conversions of ids
         const json = JSON.parse(upgrade.UpgradeFingerprint || '{"lvl":0}') as { lvl?: number };
         const rank: number = json.lvl ?? 0;
         upgrade.UpgradeFingerprint = convertToLegacyFingerprint(upgrade.UpgradeFingerprint || '{"lvl":0}');
@@ -888,7 +871,7 @@ export const getInventoryResponse = async (
         }
     }
     for (const skin of inventoryResponse.WeaponSkins) {
-        toLegacyOid(skin.ItemId);
+        toLegacyOid(skin.ItemId); // deferred conversions of ids
         if (skin.UpgradeType) {
             skin.UpgradeFingerprint = convertToLegacyFingerprint(skin.UpgradeFingerprint || '{"lvl":0}');
         }

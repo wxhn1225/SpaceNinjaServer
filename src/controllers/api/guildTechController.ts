@@ -18,6 +18,7 @@ import {
     addCrewShipWeaponSkin,
     addEquipment,
     addItem,
+    addMiscItem,
     addMiscItems,
     addRecipes,
     combineInventoryChanges,
@@ -460,13 +461,7 @@ export const guildTechController: RequestHandler = async (req, res) => {
             "MiscItems"
         );
         const inventoryChanges = finishComponentRepair(inventory, data.TechProductCategory, data.CategoryItemId!);
-        inventoryChanges.MiscItems = [
-            {
-                ItemType: "/Lotus/Types/Items/MiscItems/InstantSalvageRepairItem",
-                ItemCount: -1
-            }
-        ];
-        addMiscItems(inventory, inventoryChanges.MiscItems);
+        addMiscItem(inventory, "/Lotus/Types/Items/MiscItems/InstantSalvageRepairItem", -1, inventoryChanges);
         await inventory.save();
         res.json({
             inventoryChanges: inventoryChanges
@@ -509,7 +504,7 @@ const isPersonalResearch = (uniqueName: string): boolean | null => {
     if (!(uniqueName in ExportDojoRecipes.research)) {
         return null;
     }
-    return uniqueName in ExportDojoRecipes.fabrications || !!ExportDojoRecipes.research[uniqueName].resultType;
+    return !!ExportDojoRecipes.research[uniqueName].resultType;
 };
 
 const getSalvageCategory = (
@@ -578,8 +573,23 @@ const finishComponentRepair = (
     return inventoryChanges;
 };
 
-export const selfTestGuildTech = (): void => {
+export const selfTestGuildTech = (): boolean => {
+    let allGood = true;
+
     if (isPersonalResearch("/Lotus/Types/Items/ShipFeatureItems/Railjack/RailjackHullFeatureItemBlueprint") !== true) {
         logger.warn(`isPersonalResearch self-test failed for RailjackHullFeatureItemBlueprint`);
+        allGood = false;
     }
+
+    if (isPersonalResearch("/Lotus/Types/Recipes/Railjack/Weapons/MissileLauncherEMPTierABlueprint") !== false) {
+        logger.warn(`isPersonalResearch self-test failed for MissileLauncherEMPTierABlueprint`);
+        allGood = false;
+    }
+
+    if (isPersonalResearch("I am not a recipe") !== null) {
+        logger.warn(`isPersonalResearch self-test failed for non-existent recipe`);
+        allGood = false;
+    }
+
+    return allGood;
 };

@@ -2,6 +2,7 @@ import type {
     IMissionReward as IMissionRewardExternal,
     IRegion,
     IReward,
+    TMissionDeck,
     TMissionType,
     TRarity
 } from "warframe-public-export-plus";
@@ -17,7 +18,12 @@ import type { IMissionInventoryUpdateRequest, IRewardInfo } from "../types/reque
 import { logger } from "../utils/logger.ts";
 import type { IRngResult } from "./rngService.ts";
 import { SRng, generateRewardSeed, getRandomElement, getRandomInt, getRandomReward } from "./rngService.ts";
-import type { IDailyAffiliations, IMission, TEquipmentKey } from "../types/inventoryTypes/inventoryTypes.ts";
+import type {
+    IDailyAffiliations,
+    IMission,
+    IWeeklyMissionChallengeInfo,
+    TEquipmentKey
+} from "../types/inventoryTypes/inventoryTypes.ts";
 import { equipmentKeys } from "../types/inventoryTypes/inventoryTypes.ts";
 import {
     addBooster,
@@ -35,6 +41,7 @@ import {
     addLoreFragmentScans,
     addMiscItem,
     addMiscItems,
+    addMiscItemsComplex,
     addMissionComplete,
     addMods,
     addRecipes,
@@ -46,16 +53,17 @@ import {
     combineInventoryChanges,
     CurrencyType,
     ensureUserHasSteelPathRewards,
-    eStandingSource,
     getDialogue,
     giveNemesisPetRecipe,
     giveNemesisWeaponRecipe,
     giveThousandYearFishDeco,
     isEligibleForThousandYearFishDeco,
     processGoalProgressUpdates,
+    resetKahlWeeklyMission,
     updateCurrency,
     updateEntratiVault,
-    updateIncentiveStates
+    updateIncentiveStates,
+    updateSyndicate
 } from "./inventoryService.ts";
 import { addQuestKey, updateQuestKey } from "./questService.ts";
 import { Types } from "mongoose";
@@ -93,9 +101,10 @@ import {
     idToBountyCycle,
     idToDay,
     idToWeek,
-    pushClassicBounties
+    pushClassicBounties,
+    populateAlerts
 } from "./worldStateService.ts";
-import { config } from "./configService.ts";
+import { config, shouldDoServerQol } from "./configService.ts";
 import libraryDailyTasks from "../../static/fixed_responses/libraryDailyTasks.json" with { type: "json" };
 import type { IGoal, ISyndicateJob, ISyndicateMissionInfo } from "../types/worldStateTypes.ts";
 import {
@@ -114,6 +123,8 @@ import { importLoadOutConfig } from "./importService.ts";
 import gameToBuildVersion from "../constants/gameToBuildVersion.ts";
 import { corpusDeathSquadInfo, grineerDeathSquadInfo } from "./invasionService.ts";
 import { libraryTargetToAvatar } from "../constants/synthesis.ts";
+import { buildVersionToInt, wikiDateToBuildVersionInt } from "../helpers/versionHelper.ts";
+import baro from "../constants/baro.ts";
 
 const getRotations = async (rewardInfo: IRewardInfo, buildLabel: string, tierOverride?: number): Promise<number[]> => {
     // For Spy missions, e.g. 3 vaults cracked = A, B, C
@@ -164,7 +175,10 @@ const getRotations = async (rewardInfo: IRewardInfo, buildLabel: string, tierOve
         }
     }
 
-    if (rewardInfo.node == "SolNode105" && (config.serversideQualityOfLife?.tylRegorDropsTwoEquinoxParts ?? true)) {
+    if (
+        rewardInfo.node == "SolNode105" &&
+        shouldDoServerQol("tylRegorDropsTwoEquinoxParts", buildLabel, gameToBuildVersion["42.0.0"])
+    ) {
         // U42 QoL change:
         // Defeating Tyl Regor now rewards two Equinox Component Blueprints — one guaranteed for the Night and Day Aspect each.
         return [0, 1];
@@ -205,13 +219,13 @@ const getRotations = async (rewardInfo: IRewardInfo, buildLabel: string, tierOve
     return rotatedValues;
 };
 
-const getRandomRewardByChance = (pool: IReward[], rng?: SRng): IRngResult | undefined => {
+const getRandomRewardByChance = (pool: readonly IReward[], rng?: SRng): IRngResult | undefined => {
     if (rng) {
-        const res = rng.randomReward(pool as IRngResult[]);
+        const res = rng.randomReward(pool as readonly IRngResult[]);
         rng.randomFloat(); // something related to rewards multiplier
         return res;
     }
-    return getRandomReward(pool as IRngResult[]);
+    return getRandomReward(pool as readonly IRngResult[]);
 };
 
 //type TMissionInventoryUpdateKeys = keyof IMissionInventoryUpdateRequest;
@@ -219,13 +233,21 @@ const getRandomRewardByChance = (pool: IReward[], rng?: SRng): IRngResult | unde
 //type TignoredInventoryUpdateKeys = (typeof ignoredInventoryUpdateKeys)[number];
 //const knownUnhandledKeys: readonly string[] = ["test"] as const; // for unimplemented but important keys
 
+interface MissionInventoryUpdatesReturnType {
+    InventoryChanges: IInventoryChanges;
+    ProcessedWeeklyMissionChallengeInfos?: IWeeklyMissionChallengeInfo[];
+}
+
 export const addMissionInventoryUpdates = async (
     account: TAccountDocument,
     buildLabel: string,
     inventory: TInventoryDatabaseDocument,
     inventoryUpdates: IMissionInventoryUpdateRequest
-): Promise<IInventoryChanges> => {
-    const inventoryChanges: IInventoryChanges = {};
+): Promise<MissionInventoryUpdatesReturnType> => {
+    const buildVersion = buildVersionToInt(buildLabel);
+    const ret: MissionInventoryUpdatesReturnType = {
+        InventoryChanges: {}
+    };
     if (inventoryUpdates.Missions && inventoryUpdates.EndOfMatchUpload) {
         const node = await getRegion(inventoryUpdates.Missions.Tag, buildLabel);
         if (
@@ -257,17 +279,25 @@ export const addMissionInventoryUpdates = async (
         }
     }
     if (inventoryUpdates.RewardInfo) {
-        if (inventoryUpdates.RewardInfo.periodicMissionTag && !inventory.alertsRepeatable) {
+        if (inventoryUpdates.RewardInfo.periodicMissionTag) {
             const tag = inventoryUpdates.RewardInfo.periodicMissionTag;
-            const existingCompletion = inventory.PeriodicMissionCompletions.find(completion => completion.tag === tag);
+            if (!inventory.alertsRepeatable) {
+                const existingCompletion = inventory.PeriodicMissionCompletions.find(
+                    completion => completion.tag === tag
+                );
 
-            if (existingCompletion) {
-                existingCompletion.date = new Date();
-            } else {
-                inventory.PeriodicMissionCompletions.push({
-                    tag: tag,
-                    date: new Date()
-                });
+                if (existingCompletion) {
+                    existingCompletion.date = new Date();
+                } else {
+                    inventory.PeriodicMissionCompletions.push({
+                        tag: tag,
+                        date: new Date()
+                    });
+                }
+            }
+            if (tag.startsWith("TreasureHunt")) {
+                // client supposed send it at its own, but some of them have problem with that
+                await addChallenges(buildVersion, inventory, [{ Name: "MCCompleteTreasureHunt", Progress: 1 }]);
             }
         }
         if (inventoryUpdates.RewardInfo.NemesisAbandonedRewards) {
@@ -364,16 +394,8 @@ export const addMissionInventoryUpdates = async (
                 await updateQuestKey(inventory, value);
                 break;
             case "AffiliationChanges":
-                for (const affiliation of value) {
-                    await addStanding(
-                        inventory,
-                        buildLabel,
-                        affiliation.Tag,
-                        affiliation.Standing,
-                        undefined,
-                        eStandingSource.Mission
-                    );
-                }
+                // Update 'Standing' and 'Title'. Associated alignment & limit bin updates are also provided by the client.
+                updateSyndicate(inventory, value);
                 break;
             // Incarnon Challenges
             case "EvolutionProgress": {
@@ -429,7 +451,7 @@ export const addMissionInventoryUpdates = async (
                     }
                 }
                 if (miscItems.length > 0) {
-                    addMiscItems(inventory, miscItems);
+                    addMiscItemsComplex(inventory, miscItems);
                 }
                 if (recipes.length > 0) {
                     addRecipes(inventory, recipes);
@@ -451,11 +473,11 @@ export const addMissionInventoryUpdates = async (
                 break;
             case "ChallengeProgress":
                 await addChallenges(
-                    buildLabel,
+                    buildVersion,
                     inventory,
                     value,
                     inventoryUpdates.SeasonChallengeCompletions,
-                    inventoryChanges
+                    ret.InventoryChanges
                 );
                 break;
             case "FusionTreasures":
@@ -500,7 +522,7 @@ export const addMissionInventoryUpdates = async (
                         ExportFusionBundles[fusionBundle.ItemType].fusionPoints * fusionBundle.ItemCount
                     );
                 }
-                inventoryChanges.FusionPoints = fusionPointsDelta;
+                ret.InventoryChanges.FusionPoints = fusionPointsDelta;
                 break;
             }
             case "EmailItems": {
@@ -652,8 +674,11 @@ export const addMissionInventoryUpdates = async (
                 });
                 break;
             case "SyndicateId": {
-                if (!inventory.syndicateMissionsRepeatable) {
+                if (!inventory.syndicateMissionsRepeatable && !inventory.CompletedSyndicates.includes(value)) {
                     inventory.CompletedSyndicates.push(value);
+                }
+                if (value.includes("KahlSyndicate")) {
+                    resetKahlWeeklyMission(inventory, value);
                 }
                 break;
             }
@@ -764,7 +789,7 @@ export const addMissionInventoryUpdates = async (
             }
             case "creditsFee": {
                 if (!inventory.noNodeEntryFees) {
-                    updateCurrency(inventory, value, CurrencyType.CREDITS, inventoryChanges);
+                    updateCurrency(inventory, value, CurrencyType.CREDITS, ret.InventoryChanges);
                 }
                 break;
             }
@@ -787,7 +812,7 @@ export const addMissionInventoryUpdates = async (
                         clientProgress.DefenderScore *= 3;
                     }
                     const dbProgress = inventory.QualifyingInvasions.find(x =>
-                        x.invasionId.equals(clientProgress._id.$oid)
+                        x.invasionId.equals(fromOid(clientProgress._id))
                     );
                     if (dbProgress) {
                         dbProgress.Delta += clientProgress.Delta;
@@ -795,13 +820,13 @@ export const addMissionInventoryUpdates = async (
                         dbProgress.DefenderScore += clientProgress.DefenderScore;
                     } else {
                         inventory.QualifyingInvasions.push({
-                            invasionId: new Types.ObjectId(clientProgress._id.$oid),
+                            invasionId: new Types.ObjectId(fromOid(clientProgress._id)),
                             Delta: clientProgress.Delta,
                             AttackerScore: clientProgress.AttackerScore,
                             DefenderScore: clientProgress.DefenderScore
                         });
                     }
-                    const invasion = getInvasionByOid(clientProgress._id.$oid)!;
+                    const invasion = getInvasionByOid(fromOid(clientProgress._id))!;
                     const factionSidedWith = clientProgress.AttackerScore ? invasion.Faction : invasion.DefenderFaction;
                     if (invasion.Faction != "FC_INFESTATION") {
                         const info = factionSidedWith != "FC_GRINEER" ? grineerDeathSquadInfo : corpusDeathSquadInfo;
@@ -833,7 +858,8 @@ export const addMissionInventoryUpdates = async (
                 break;
             }
             case "WeeklyMissionChallengeInfo": {
-                addKahlProgress(inventory, value, inventoryChanges);
+                addKahlProgress(inventory, value, ret.InventoryChanges);
+                ret.ProcessedWeeklyMissionChallengeInfos = value;
                 break;
             }
             case "duviriCaveOffers": {
@@ -995,7 +1021,7 @@ export const addMissionInventoryUpdates = async (
         }
     }
 
-    return inventoryChanges;
+    return ret;
 };
 
 interface AddMissionRewardsReturnType {
@@ -1225,7 +1251,9 @@ export const addMissionRewards = async (
     let missionCompletionCredits = 0;
 
     if (rewardInfo.alertId) {
-        const alert = getWorldState(buildLabel).Alerts.find(x => x._id.$oid == rewardInfo.alertId);
+        const worldState = getWorldState(buildLabel);
+        await populateAlerts(worldState);
+        const alert = worldState.Alerts.find(x => fromOid(x._id) == rewardInfo.alertId);
         if (!alert) {
             logger.warn(`mission completed unknown alert`, { alertId: rewardInfo.alertId });
         } else {
@@ -1258,7 +1286,9 @@ export const addMissionRewards = async (
 
     if (invasionProgress) {
         for (const clientProgress of invasionProgress) {
-            const dbProgress = inventory.QualifyingInvasions.find(x => x.invasionId.equals(clientProgress._id.$oid));
+            const dbProgress = inventory.QualifyingInvasions.find(x =>
+                x.invasionId.equals(fromOid(clientProgress._id))
+            );
             if (dbProgress) {
                 const run =
                     (clientProgress.AttackerScore > clientProgress.DefenderScore
@@ -1270,7 +1300,7 @@ export const addMissionRewards = async (
     }
 
     if (rewardInfo.goalId) {
-        const goal = getWorldState(buildLabel).Goals.find(x => x._id.$oid == rewardInfo.goalId);
+        const goal = getWorldState(buildLabel).Goals.find(x => fromOid(x._id) == rewardInfo.goalId);
         if (goal) {
             if (rewardInfo.node == goal.Node && goal.MissionKeyName) levelKeyName = goal.MissionKeyName;
             if (goal.ConcurrentNodes && goal.ConcurrentMissionKeyNames) {
@@ -1313,7 +1343,7 @@ export const addMissionRewards = async (
                     await handleGuildGoalProgress(guild, {
                         Count: 10,
                         Tag: goal.Tag,
-                        goalId: new Types.ObjectId(goal._id.$oid)
+                        goalId: new Types.ObjectId(fromOid(goal._id))
                     });
                 }
             }
@@ -1515,7 +1545,9 @@ export const addMissionRewards = async (
             const currentJob = result.currentJob;
             const syndicateTag = result.syndicateTag;
             if (syndicateTag === "EntratiSyndicate") {
-                let medallionAmount = Math.floor(currentJob.xpAmounts[rewardInfo.JobStage] / (rewardInfo.Q ? 0.8 : 1));
+                let medallionAmount = Math.floor(
+                    currentJob.xpAmounts[currentJob.isVault ? 0 : rewardInfo.JobStage] / (rewardInfo.Q ? 0.8 : 1)
+                );
                 if (currentJob.endless) {
                     const index = rewardInfo.JobStage % currentJob.xpAmounts.length;
                     const excess = Math.floor(rewardInfo.JobStage / (currentJob.xpAmounts.length - 1));
@@ -1528,11 +1560,11 @@ export const addMissionRewards = async (
                     });
                     SyndicateXPItemReward = medallionAmount;
                     logger.debug(
-                        `Giving ${medallionAmount} medallions for the ${rewardInfo.JobStage} stage of the ${rewardInfo.JobTier} tier bounty`
+                        `Giving ${medallionAmount} medallions for the ${rewardInfo.JobStage} stage of the ${rewardInfo.JobTier} tier ${currentJob.isVault ? "vault bounty" : "bounty"}`
                     );
                 } else {
                     logger.warn(
-                        `${currentJob.jobType} tried to give ${medallionAmount} medallions for the ${rewardInfo.JobStage} stage of the ${rewardInfo.JobTier} tier bounty`
+                        `${currentJob.jobType} tried to give ${medallionAmount} medallions for the ${rewardInfo.JobStage} stage of the ${rewardInfo.JobTier} tier ${currentJob.isVault ? "vault bounty" : "bounty"}`
                     );
                     logger.warn(`currentJob`, { currentJob: currentJob });
                 }
@@ -1837,9 +1869,9 @@ const addCredits = async (
     const totalCredits = finalCredits.MissionCredits[1] + finalCredits.CreditsBonus[1] + rngRewardCredits;
     finalCredits.TotalCredits = [totalCredits, totalCredits];
 
-    if (config.worldState?.creditBoost) {
-        inventory.RegularCredits += finalCredits.TotalCredits[1];
-        finalCredits.TotalCredits[1] += finalCredits.TotalCredits[1];
+    if (config.worldState?.creditBoostMultiplier) {
+        inventory.RegularCredits += finalCredits.TotalCredits[1] * (config.worldState.creditBoostMultiplier - 1);
+        finalCredits.TotalCredits[1] *= config.worldState.creditBoostMultiplier;
     }
     const now = Math.trunc(Date.now() / 1000); // TOVERIFY: Should we maybe subtract mission time as to apply credit boosters that expired during mission?
     if ((inventory.Boosters.find(x => x.ItemType == "/Lotus/Types/Boosters/CreditBooster")?.ExpiryDate ?? 0) > now) {
@@ -1886,7 +1918,7 @@ export const addFixedLevelRewards = async (
         }
     }
     if (rewards.droptable) {
-        const droptable = getMissionDeck(rewards.droptable);
+        const droptable = getMissionDeck(rewards.droptable, buildLabel);
         if (droptable) {
             const rotations: number[] = rewardInfo ? await getRotations(rewardInfo, buildLabel) : [0];
             if (rewards.droptable.startsWith("/Lotus/Types/Game/MissionDecks/VoidKeyMissionRewards/")) {
@@ -2016,9 +2048,20 @@ async function getRandomMissionDrops(
             ItemCount: 5
         });
     }
+    //RailJack Steel Essences Reward (43.0.6)
+    if (
+        RewardInfo.node.includes("CrewBattleNode") &&
+        mission?.Tier &&
+        shouldDoServerQol("railjackSteelEssencesReward", buildLabel, "2026.06.30.09.08")
+    ) {
+        drops.push({
+            StoreItem: "/Lotus/StoreItems/Types/Items/MiscItems/SteelEssence",
+            ItemCount: 2
+        });
+    }
     const region = await getRegion(RewardInfo.node, buildLabel);
     if (region) {
-        let rewardManifests: string[];
+        let rewardManifests: readonly string[];
         if (RewardInfo.periodicMissionTag == "EliteAlert" || RewardInfo.periodicMissionTag == "EliteAlertB") {
             rewardManifests = ["/Lotus/Types/Game/MissionDecks/EliteAlertMissionRewards/EliteAlertMissionRewards"];
         } else if (RewardInfo.invasionId && region.missionType == "MT_ASSASSINATION") {
@@ -2032,7 +2075,7 @@ async function getRandomMissionDrops(
                 const arr = RewardInfo.sortieId.split("_");
                 let giveNodeReward = false;
                 if (arr[1] != "Lite") {
-                    const sortie = getSortie(idToDay(arr[1]), buildLabel);
+                    const sortie = getSortie(idToDay(arr[1]), buildVersionToInt(buildLabel));
                     giveNodeReward = sortie.Variants.find(x => x.node == arr[0])!.missionType == "MT_ASSASSINATION";
                 }
                 rewardManifests = giveNodeReward ? region.rewardManifests : [];
@@ -2236,7 +2279,7 @@ async function getRandomMissionDrops(
         }*/
         const rng = new SRng(BigInt(RewardInfo.rewardSeed ?? generateRewardSeed()) ^ 0xffffffffffffffffn);
         rewardManifests.forEach(name => {
-            const table = getMissionDeck(name);
+            const table = getMissionDeck(name, buildLabel);
             if (!table) {
                 logger.error(`unknown droptable: ${name}`);
                 return;
@@ -2282,6 +2325,50 @@ async function getRandomMissionDrops(
                 }
             } else {
                 logger.error(`Loot dungeon completed, but there was no cache reward manifest at ${RewardInfo.node}`);
+            }
+        }
+
+        //Railjack Extra End-Of-Mission Reward. Extra resource bundles rewarded on mission completion.
+        if (
+            region.missionType == "MT_RAILJACK" &&
+            shouldDoServerQol("railjackExtraResourceBundlesReward", buildLabel, gameToBuildVersion["27.2.0"])
+        ) {
+            if (
+                ![
+                    "CrewBattleNode557", //NemesisShowdownNodeGrineer
+                    "CrewBattleNode558", //NemesisShowdownNodeCorpus
+                    "CrewBattleNode559" //NemesisShowdownNodeInfested
+                ].includes(RewardInfo.node)
+            ) {
+                let table: TMissionDeck | undefined;
+                let droptimes = 0;
+                if (region.faction == "FC_GRINEER") {
+                    table = getMissionDeck(
+                        "/Lotus/Types/Game/MissionDecks/RailjackMissionRewards/GrineerRailjackResourceRewards",
+                        buildLabel
+                    );
+                    droptimes = 2;
+                }
+                if (region.faction == "FC_CORPUS") {
+                    table = getMissionDeck(
+                        "/Lotus/Types/Game/MissionDecks/RailjackMissionRewards/CorpusRailjackResourceRewards",
+                        buildLabel
+                    );
+                    droptimes = 2;
+                }
+                if (["CrewBattleNode560", "CrewBattleNode561"].includes(RewardInfo.node)) {
+                    table = getMissionDeck(
+                        "/Lotus/Types/Game/MissionDecks/JadeShadowsConstellationsRewards/JS2ScoriasAngelRewardsExtra",
+                        buildLabel
+                    );
+                    droptimes = 1;
+                }
+                //Players receive two items on the list.
+                for (let dropitem = 0; dropitem < droptimes; ++dropitem) {
+                    const drop = getRandomRewardByChance(table![0], rng);
+                    drops.push({ StoreItem: drop!.type, ItemCount: drop!.itemCount });
+                    //table![0] = table![0].filter((item: IReward) => item.type !== drop!.type);
+                }
             }
         }
 
@@ -2488,7 +2575,7 @@ async function getRandomMissionDrops(
 
     if (RewardInfo.EnemyCachesFound) {
         if (RewardInfo.goalId) {
-            const goal = getWorldState(buildLabel).Goals.find(x => x._id.$oid == RewardInfo.goalId);
+            const goal = getWorldState(buildLabel).Goals.find(x => fromOid(x._id) == RewardInfo.goalId);
             if (goal) {
                 let currentMissionKey: string | undefined;
                 if (RewardInfo.node == goal.Node) {
@@ -2506,7 +2593,7 @@ async function getRandomMissionDrops(
                     if (!keyMeta) {
                         logger.error(`unknown levelKey ${currentMissionKey} while proccesing EnemyCachesFound`);
                     } else if (keyMeta.cacheRewardManifest) {
-                        const deck = getMissionDeck(keyMeta.cacheRewardManifest);
+                        const deck = getMissionDeck(keyMeta.cacheRewardManifest, buildLabel);
                         if (!deck) {
                             logger.error(
                                 `unknown droptable ${keyMeta.cacheRewardManifest} while proccesing EnemyCachesFound`
@@ -2527,7 +2614,9 @@ async function getRandomMissionDrops(
                 }
             }
         } else if (RewardInfo.alertId) {
-            const alert = getWorldState(buildLabel).Alerts.find(x => x._id.$oid == RewardInfo.alertId);
+            const worldState = getWorldState(buildLabel);
+            await populateAlerts(worldState);
+            const alert = worldState.Alerts.find(x => fromOid(x._id) == RewardInfo.alertId);
             if (alert && alert.MissionInfo.enemyCacheOverride) {
                 const deck = ExportRewards[alert.MissionInfo.enemyCacheOverride];
                 for (let rotation = 0; rotation != RewardInfo.EnemyCachesFound; ++rotation) {
@@ -2546,7 +2635,7 @@ async function getRandomMissionDrops(
             if (!keyMeta) {
                 logger.error(`unknown levelKey ${levelKeyName} while proccesing EnemyCachesFound`);
             } else if (keyMeta.cacheRewardManifest) {
-                const deck = getMissionDeck(keyMeta.cacheRewardManifest);
+                const deck = getMissionDeck(keyMeta.cacheRewardManifest, buildLabel);
                 if (!deck) {
                     logger.error(`unknown droptable ${keyMeta.cacheRewardManifest} while proccesing EnemyCachesFound`);
                 } else {
@@ -2565,18 +2654,47 @@ async function getRandomMissionDrops(
         }
     }
 
-    if (inventory.missionsCanGiveAllRelics) {
-        for (const drop of drops) {
+    {
+        const buildVersion = buildVersionToInt(buildLabel);
+        for (let i = drops.length - 1; i >= 0; i--) {
+            const drop = drops[i];
             const itemType = fromStoreItem(drop.StoreItem);
             if (itemType in ExportRelics) {
-                const relic = ExportRelics[itemType];
-                const replacement = getRandomElement(
-                    Object.entries(ExportRelics).filter(
-                        arr => arr[1].era == relic.era && arr[1].quality == relic.quality
-                    )
-                )!;
-                logger.debug(`replacing ${relic.era} ${relic.category} with ${replacement[1].category}`);
-                drop.StoreItem = toStoreItem(replacement[0]);
+                const oRelic = ExportRelics[itemType];
+                const needsReplacement =
+                    inventory.missionsCanGiveAllRelics ||
+                    !oRelic.introducedAt ||
+                    (wikiDateToBuildVersionInt(oRelic.introducedAt) > buildVersion &&
+                        (!oRelic.vaultedAt || wikiDateToBuildVersionInt(oRelic.vaultedAt) > buildVersion));
+                if (needsReplacement) {
+                    const replacement = getRandomElement(
+                        Object.entries(ExportRelics).filter(([ItemType, relic]) => {
+                            if (relic.era !== oRelic.era || relic.quality !== oRelic.quality || !relic.introducedAt) {
+                                return false;
+                            }
+                            const baroRelics = baro.rest
+                                .filter(o => o.ItemType.startsWith("/Lotus/StoreItems/Types/Game/Projections/"))
+                                .map(o => fromStoreItem(o.ItemType));
+                            if (
+                                !inventory.missionsCanGiveAllRelics &&
+                                relic.vaultedAt &&
+                                wikiDateToBuildVersionInt(relic.vaultedAt) <= buildVersion &&
+                                !baroRelics.includes(ItemType) &&
+                                !["Railjack", "Baro"].some(x => ItemType.includes(x))
+                            ) {
+                                return false;
+                            }
+                            return wikiDateToBuildVersionInt(relic.introducedAt) <= buildVersion;
+                        })
+                    );
+                    if (!replacement) {
+                        logger.debug(`removing ${oRelic.era} ${oRelic.category}: no replacement found`);
+                        drops.splice(i, 1);
+                        continue;
+                    }
+                    logger.debug(`replacing ${oRelic.era} ${oRelic.category} with ${replacement[1].category}`);
+                    drop.StoreItem = toStoreItem(replacement[0]);
+                }
             }
         }
     }
@@ -2652,12 +2770,12 @@ const getSyndicateJob = (
 
     let syndicateEntry: ISyndicateMissionInfo | IGoal | undefined;
     if (isGoalJob) {
-        syndicateEntry = getWorldState(buildLabel).Goals.find(g => g._id.$oid === syndicateMissionId);
+        syndicateEntry = getWorldState(buildLabel).Goals.find(g => fromOid(g._id) === syndicateMissionId);
         if (syndicateEntry) syndicateTag = syndicateEntry.JobAffiliationTag!;
     } else if (syndicateMissionId) {
         const syndicateMissions: ISyndicateMissionInfo[] = [];
-        pushClassicBounties(syndicateMissions, idToBountyCycle(syndicateMissionId), buildLabel);
-        syndicateEntry = syndicateMissions.find(m => m._id.$oid == syndicateMissionId);
+        pushClassicBounties(syndicateMissions, idToBountyCycle(syndicateMissionId), buildVersionToInt(buildLabel));
+        syndicateEntry = syndicateMissions.find(m => fromOid(m._id) == syndicateMissionId);
         if (syndicateEntry) syndicateTag = syndicateEntry.Tag;
     }
 

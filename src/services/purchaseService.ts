@@ -5,6 +5,8 @@ import {
     addItems,
     addMiscItems,
     combineInventoryChanges,
+    handleOneTimePurchasable,
+    updateCredits,
     updateCurrency,
     updateSlots
 } from "./inventoryService.ts";
@@ -46,6 +48,7 @@ import { Guild } from "../models/guildModel.ts";
 import { handleGuildGoalProgress } from "./guildService.ts";
 import { Types } from "mongoose";
 import { BL_LATEST } from "../constants/gameVersions.ts";
+import { buildVersionToInt } from "../helpers/versionHelper.ts";
 
 const getStoreItemCategory = (storeItem: string): string => {
     const storeItemString = getSubstringFromKeyword(storeItem, "StoreItems/");
@@ -119,6 +122,7 @@ export const handlePurchase = async (
     inventory: TInventoryDatabaseDocument
 ): Promise<IPurchaseResponse> => {
     logger.debug("purchase request", purchaseRequest);
+    const buildVersion = buildVersionToInt(purchaseRequest.buildLabel);
 
     // Fix this path for pre-U25
     if (
@@ -130,7 +134,7 @@ export const handlePurchase = async (
     const prePurchaseInventoryChanges: IInventoryChanges = {};
     let seed: bigint | undefined;
     if (purchaseRequest.PurchaseParams.Source == ePurchaseSource.Vendor) {
-        let manifest = getVendorManifestByOid(purchaseRequest.PurchaseParams.SourceId!, purchaseRequest.buildLabel);
+        let manifest = getVendorManifestByOid(purchaseRequest.PurchaseParams.SourceId!, buildVersion);
         if (manifest) {
             manifest = applyStandingToVendorManifest(manifest, inventory.Affiliations);
             let ItemId: string | undefined;
@@ -305,15 +309,25 @@ export const handlePurchase = async (
                             x => x.storeItem == purchaseRequest.PurchaseParams.StoreItem
                         );
                         if (favour) {
-                            const affiliation = inventory.Affiliations.find(x => x.Tag == syndicateTag);
-                            if (affiliation) {
-                                purchaseResponse.Standing = [
-                                    {
-                                        Tag: syndicateTag,
-                                        Standing: favour.standingCost * purchaseRequest.PurchaseParams.Quantity
-                                    }
-                                ];
-                                affiliation.Standing -= favour.standingCost * purchaseRequest.PurchaseParams.Quantity;
+                            if (favour.creditsCost) {
+                                updateCredits(
+                                    inventory,
+                                    favour.creditsCost * purchaseRequest.PurchaseParams.Quantity,
+                                    purchaseResponse.InventoryChanges
+                                );
+                            }
+                            if (favour.standingCost) {
+                                const affiliation = inventory.Affiliations.find(x => x.Tag == syndicateTag);
+                                if (affiliation) {
+                                    purchaseResponse.Standing = [
+                                        {
+                                            Tag: syndicateTag,
+                                            Standing: favour.standingCost * purchaseRequest.PurchaseParams.Quantity
+                                        }
+                                    ];
+                                    affiliation.Standing -=
+                                        favour.standingCost * purchaseRequest.PurchaseParams.Quantity;
+                                }
                             }
                         }
                     }
@@ -364,10 +378,7 @@ export const handlePurchase = async (
                     }
                 }
             } else {
-                let manifest = getVendorManifestByOid(
-                    purchaseRequest.PurchaseParams.SourceId!,
-                    purchaseRequest.buildLabel
-                );
+                let manifest = getVendorManifestByOid(purchaseRequest.PurchaseParams.SourceId!, buildVersion);
                 if (manifest) {
                     manifest = applyStandingToVendorManifest(manifest, inventory.Affiliations);
                     let ItemId: string | undefined;
@@ -452,7 +463,7 @@ export const handlePurchase = async (
 
 const handleItemPrices = async (
     inventory: TInventoryDatabaseDocument,
-    itemPrices: IMiscItem[],
+    itemPrices: readonly IMiscItem[],
     purchaseQuantity: number,
     inventoryChanges: IInventoryChanges
 ): Promise<void> => {
@@ -491,6 +502,9 @@ export const handleBundleAcquisition = async (
 ): Promise<IInventoryChanges> => {
     const bundle = getBundle(storeItemName, buildLabel)!;
     logger.debug("acquiring bundle", bundle);
+    if (bundle.oneTimePurchasable) {
+        handleOneTimePurchasable(inventory, storeItemName, inventoryChanges);
+    }
     for (const component of bundle.components) {
         combineInventoryChanges(
             inventoryChanges,

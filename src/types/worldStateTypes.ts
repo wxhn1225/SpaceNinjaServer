@@ -100,11 +100,12 @@ export interface IAlertMissionInfo {
     missionType: TMissionType;
     faction: TFaction;
     difficulty: number;
+    archwingRequired?: true;
     missionReward?: IMissionReward;
     levelOverride?: string;
     enemySpec?: string;
     extraEnemySpec?: string;
-    customAdvancedSpawners?: string[];
+    customAdvancedSpawners?: readonly string[];
     minEnemyLevel?: number;
     maxEnemyLevel?: number;
     maxWaveNum?: number;
@@ -132,6 +133,9 @@ export interface IAlertDatabase {
             items?: string[];
             countedItems?: { ItemType: string; ItemCount: number }[];
         };
+        levelOverride?: string;
+        enemySpec?: string;
+        extraEnemySpec?: string;
         minEnemyLevel: number;
         maxEnemyLevel: number;
         descText?: string;
@@ -654,6 +658,8 @@ export interface ITmp {
     hqo?: IConquestOverride;
     sfn: number;
     edg?: TCircuitGameMode[]; // The Circuit game modes overwrite
+    tcend26?: boolean; // TC 2026 demo ended, unlock vessel customization
+    tcaz?: number; // Somehow related to domestic drone acquisition on TC2026 demo relay, without it game don't send request to receive it, set to 3 on live
 }
 
 interface IPgr {

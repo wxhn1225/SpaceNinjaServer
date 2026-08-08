@@ -28,7 +28,6 @@
   },
   "type": "module",
   "dependencies": {
-    "body-parser": "^2.2.0",
     "chokidar": "^4.0.3",
     "express": "^5",
     "google-auth-library": "^10.5.0",
@@ -37,14 +36,13 @@
     "mongoose": "^9.6.2",
     "morgan": "^1.10.0",
     "undici": "^7.10.0",
-    "warframe-public-export-plus": "^0.6.2",
+    "warframe-public-export-plus": "^0.6.8",
     "warframe-riven-info": "^0.1.2",
     "winston": "^3.17.0",
     "winston-daily-rotate-file": "^5.0.0",
     "ws": "^8.18.2"
   },
   "optionalDependencies": {
-    "@types/body-parser": "^1.19.6",
     "@types/express": "^5",
     "@types/morgan": "^1.9.9",
     "@types/websocket": "^1.0.10",
@@ -64,8 +62,5 @@
     "prettier": "^3.5.3",
     "tree-kill": "^1.2.2",
     "typescript": "^5.9.3"
-  },
-  "engines": {
-    "node": ">=20.19.0"
   }
 }

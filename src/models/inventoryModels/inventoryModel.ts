@@ -102,7 +102,8 @@ import type {
     ISketch,
     IHybridFusionTreasure,
     IWeeklyGuildVaultBonus,
-    IWeekGuildVaultBonusReward
+    IWeekGuildVaultBonusReward,
+    IMiscAccountData
 } from "../../types/inventoryTypes/inventoryTypes.ts";
 import { equipmentKeys } from "../../types/inventoryTypes/inventoryTypes.ts";
 import type { IOid, ITypeCount } from "../../types/commonTypes.ts";
@@ -347,7 +348,7 @@ const crewMemberSchema = new Schema<ICrewMemberDatabase>(
         WeaponId: { type: Schema.Types.ObjectId, default: "000000000000000000000000" },
         XP: { type: Number, default: 0 },
         PowersuitType: { type: String, required: false },
-        Configs: [ItemConfigSchema],
+        Configs: [{ type: ItemConfigSchema, required: true }],
         SecondInCommand: { type: Boolean, default: false }
     },
     { id: false }
@@ -1125,7 +1126,7 @@ detailsSchema.set("toJSON", {
 const EquipmentSchema = new Schema<IEquipmentDatabase>(
     {
         ItemType: String,
-        Configs: { type: [ItemConfigSchema], default: [] },
+        Configs: { type: [{ type: ItemConfigSchema, required: true }], default: [] },
         UpgradeVer: { type: Number, default: 101 },
         XP: { type: Number, default: 0 },
         Features: Number,
@@ -1589,10 +1590,18 @@ const weekGuildVaultBonusRewardSchema = new Schema<IWeekGuildVaultBonusReward>(
 
 const weeklyGuildVaultBonusSchema = new Schema<IWeeklyGuildVaultBonus>(
     {
-        Progress: { type: Number, required: true },
+        Progress: Number,
         WeekCount: { type: Number, required: true },
         BonusRegion: { type: String, required: true },
         Rewards: { type: [weekGuildVaultBonusRewardSchema], required: true }
+    },
+    { _id: false }
+);
+
+const miscAccountDataSchema = new Schema<IMiscAccountData>(
+    {
+        PropertyName: { type: String, required: true },
+        Json: { type: String, required: true }
     },
     { _id: false }
 );
@@ -2061,7 +2070,9 @@ const inventorySchema = new Schema<IInventoryDatabase, InventoryDocumentProps>(
 
         Sketches: { type: [sketchSchema], default: undefined },
 
-        WeeklyGuildVaultBonusInfo: { type: [weeklyGuildVaultBonusSchema], default: undefined }
+        WeeklyGuildVaultBonusInfo: { type: [weeklyGuildVaultBonusSchema], default: undefined },
+
+        MiscAccountData: { type: [miscAccountDataSchema], default: undefined }
     },
     { timestamps: { createdAt: "Created", updatedAt: false } }
 );

@@ -516,7 +516,7 @@ export interface IInventoryClient
     NemesisAbandonedRewards: string[];
     LastInventorySync?: IOid;
     NextRefill?: IMongoDateWithLegacySupport;
-    FoundToday?: IMiscItem[]; // for Argon Crystals
+    FoundToday: IMiscItem[] | undefined; // for Argon Crystals
     CustomMarkers?: ICustomMarkers[];
     //ActiveLandscapeTraps: any[];
     EvolutionProgress?: IEvolutionProgress[];
@@ -562,6 +562,7 @@ export interface IInventoryClient
     RetroDisableKissInboxMessage?: boolean;
     Sketches?: ISketch[];
     WeeklyGuildVaultBonusInfo?: IWeeklyGuildVaultBonus[] | IWeeklyGuildVaultBonus; // should be an array
+    MiscAccountData?: IMiscAccountData[];
 }
 
 export interface IAffiliation {
@@ -1412,7 +1413,7 @@ export interface ISketch {
 }
 
 export interface IWeeklyGuildVaultBonus {
-    Progress: number;
+    Progress?: number;
     WeekCount: number;
     BonusRegion: string;
     Rewards: IWeekGuildVaultBonusReward[];
@@ -1423,4 +1424,9 @@ export interface IWeekGuildVaultBonusReward {
     PointThreshold: number;
     ItemCount: number;
     Reward: string;
+}
+
+export interface IMiscAccountData {
+    PropertyName: string;
+    Json: string;
 }

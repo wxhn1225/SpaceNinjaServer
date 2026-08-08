@@ -1,7 +1,7 @@
 import { unixTimesInMs } from "../constants/timeConstants.ts";
 import { catBreadHash } from "../helpers/stringHelpers.ts";
 import { mixSeeds, SRng } from "./rngService.ts";
-import type { IItemManifest, IVendorInfo, IVendorManifest } from "../types/vendorTypes.ts";
+import type { ICachedVendorManifest, IItemManifest, IVendorInfo, IVendorManifest } from "../types/vendorTypes.ts";
 import { logger } from "../utils/logger.ts";
 import type { IRange, IVendor, IVendorOffer } from "warframe-public-export-plus";
 import { ExportVendors } from "warframe-public-export-plus";
@@ -9,7 +9,7 @@ import { config } from "./configService.ts";
 import type { IAffiliation } from "../types/inventoryTypes/inventoryTypes.ts";
 import { getNightwaveSyndicateTag, nightwaveTagToSeason } from "./worldStateService.ts";
 import { legacyNightwaveVendorManifest } from "../constants/legacyNightwaveVendorManifest.ts";
-import { BL_LATEST } from "../constants/gameVersions.ts";
+import { BV_LATEST } from "../constants/gameVersions.ts";
 import { getVendor, supplementalVendors } from "./itemDataService.ts";
 
 interface IGeneratableVendorInfo extends Omit<IVendorInfo, "ItemManifest" | "Expiry"> {
@@ -67,15 +67,15 @@ const getCycleDuration = (manifest: IVendor): number => {
 export const getVendorManifestByTypeName = (
     typeName: string,
     fullStock?: boolean,
-    buildLabel: string = BL_LATEST
-): IVendorManifest | undefined => {
+    buildVersion: number = BV_LATEST
+): ICachedVendorManifest | undefined => {
     for (const vendorInfo of generatableVendors) {
         if (vendorInfo.TypeName == typeName) {
             return generateVendorManifest(vendorInfo, fullStock ?? config.fullyStockedVendors);
         }
     }
     if (typeName.startsWith("/Lotus/Types/Game/VendorManifests/Events/RadioLegion")) {
-        const manifestType = getLegacyNightwaveManifestType(buildLabel);
+        const manifestType = getLegacyNightwaveManifestType(buildVersion);
         if (manifestType) {
             const manifest = legacyNightwaveVendorManifest[manifestType];
             if (typeName != manifestType) {
@@ -108,7 +108,7 @@ export const getVendorManifestByTypeName = (
     return undefined;
 };
 
-export const getVendorManifestByOid = (oid: string, buildLabel: string): IVendorManifest | undefined => {
+export const getVendorManifestByOid = (oid: string, buildVersion: number): ICachedVendorManifest | undefined => {
     for (const vendorInfo of generatableVendors) {
         if (vendorInfo._id.$oid == oid) {
             return generateVendorManifest(vendorInfo, config.fullyStockedVendors);
@@ -143,7 +143,7 @@ export const getVendorManifestByOid = (oid: string, buildLabel: string): IVendor
         }
     }
     {
-        const manifestType = getLegacyNightwaveManifestType(buildLabel);
+        const manifestType = getLegacyNightwaveManifestType(buildVersion);
         if (manifestType) {
             const nightwaveOid = getVendorOid(manifestType);
             if (nightwaveOid == oid) {
@@ -164,10 +164,11 @@ export const getVendorManifestByOid = (oid: string, buildLabel: string): IVendor
     return undefined;
 };
 
+// Returned manifest is a partial copy, but some readonly refs are retained, hence ICachedVendorManifest.
 export const applyStandingToVendorManifest = (
-    vendorManifest: IVendorManifest,
+    vendorManifest: ICachedVendorManifest,
     affiliations: IAffiliation[]
-): IVendorManifest => {
+): ICachedVendorManifest => {
     return {
         VendorInfo: {
             ...vendorManifest.VendorInfo,
@@ -228,16 +229,45 @@ const getCycleDurationRange = (manifest: IVendor): IRange | undefined => {
     return res.maxValue != 0 ? res : undefined;
 };
 
+interface IOfferIdentifiers {
+    storeItem: string;
+    quantity: number;
+    firstItemPriceType?: string;
+}
+
+const getOfferIdentifiers = (offer: IVendorOffer | IItemManifest): IOfferIdentifiers => {
+    let obj: IOfferIdentifiers;
+    if ("storeItem" in offer) {
+        // IVendorOffer
+        obj = {
+            storeItem: offer.storeItem,
+            quantity: offer.quantity
+        };
+        if ((offer.itemPrices?.length ?? 0) > 0) {
+            obj.firstItemPriceType = offer.itemPrices![0].ItemType;
+        }
+    } else {
+        // IItemManifest
+        obj = {
+            storeItem: offer.StoreItem,
+            quantity: offer.QuantityMultiplier
+        };
+        if ((offer.ItemPrices?.length ?? 0) > 0) {
+            obj.firstItemPriceType = offer.ItemPrices![0].ItemType;
+        }
+    }
+    return obj;
+};
+
 type TOfferId = string;
 
 const getOfferId = (offer: IVendorOffer | IItemManifest): TOfferId => {
-    if ("storeItem" in offer) {
-        // IVendorOffer
-        return offer.storeItem + "x" + offer.quantity;
-    } else {
-        // IItemManifest
-        return offer.StoreItem + "x" + offer.QuantityMultiplier;
+    const { storeItem, quantity, firstItemPriceType } = getOfferIdentifiers(offer);
+    let str = storeItem + "x" + quantity;
+    if (firstItemPriceType) {
+        str += ":" + firstItemPriceType;
     }
+    return str;
 };
 
 let vendorManifestsUsingFullStock = false;
@@ -253,7 +283,7 @@ const generateVendorManifest = (
     vendorInfo: IGeneratableVendorInfo,
     fullStock: boolean | undefined,
     manifest?: IVendor
-): IVendorManifest => {
+): ICachedVendorManifest => {
     fullStock ??= config.fullyStockedVendors;
     fullStock ??= false;
     if (vendorManifestsUsingFullStock != fullStock) {
@@ -304,15 +334,17 @@ const generateVendorManifest = (
         const cycleIndex = Math.trunc((now - cycleOffset) / cycleDuration);
         const rng = new SRng(mixSeeds(vendorSeed, cycleIndex));
         const offersToAdd: IVendorOffer[] = [];
-        if (fullStock) {
-            for (const rawItem of manifest.items) {
-                offersToAdd.push(rawItem);
-            }
-        } else if (manifest.isOneBinPerCycle) {
-            const binThisCycle = cycleIndex % 2; // Note: May want to check the actual number of bins, but this is only used for coda weapons right now.
-            for (const rawItem of manifest.items) {
-                if (rawItem.bin == binThisCycle) {
+        if (manifest.isOneBinPerCycle) {
+            if (fullStock) {
+                for (const rawItem of manifest.items) {
                     offersToAdd.push(rawItem);
+                }
+            } else {
+                const binThisCycle = cycleIndex % 2; // Note: May want to check the actual number of bins, but this is only used for coda weapons right now.
+                for (const rawItem of manifest.items) {
+                    if (rawItem.bin == binThisCycle) {
+                        offersToAdd.push(rawItem);
+                    }
                 }
             }
         } else {
@@ -365,15 +397,23 @@ const generateVendorManifest = (
                 manifest.numItems &&
                 (manifest.numItems.minValue != manifest.numItems.maxValue ||
                     manifest.numItems.minValue != numCountedOffers);
-            const numItemsTarget = manifest.numItems
+            const numItemsTarget = fullStock
                 ? numUncountedOffers +
-                  Math.min(
+                  Math.max(
                       Object.values(remainingItemCapacity).reduce((a, b) => a + b, 0),
-                      useRng
-                          ? rng.randomInt(manifest.numItems.minValue, manifest.numItems.maxValue)
-                          : manifest.numItems.minValue
+                      numOffersThatNeedToMatchABin == 0
+                          ? 0
+                          : Object.values(missingItemsPerBin).reduce((a, b) => a + b, 0)
                   )
-                : manifest.items.length;
+                : manifest.numItems
+                  ? numUncountedOffers +
+                    Math.min(
+                        Object.values(remainingItemCapacity).reduce((a, b) => a + b, 0),
+                        useRng
+                            ? rng.randomInt(manifest.numItems.minValue, manifest.numItems.maxValue)
+                            : manifest.numItems.minValue
+                    )
+                  : manifest.items.length;
             let i = 0;
             const rollableOffers = manifest.items.filter(x => x.probability !== undefined) as (Omit<
                 IVendorOffer,
@@ -491,20 +531,23 @@ const generateVendorManifest = (
     return cacheEntry;
 };
 
-const getLegacyNightwaveManifestType = (buildLabel: string): string | undefined => {
-    const affiliationTag = getNightwaveSyndicateTag(buildLabel);
+const getLegacyNightwaveManifestType = (buildVersion: number): string | undefined => {
+    const affiliationTag = getNightwaveSyndicateTag(buildVersion);
     const manifests = Object.keys(legacyNightwaveVendorManifest);
     if (!affiliationTag) return undefined;
     const season = nightwaveTagToSeason[affiliationTag];
     return season >= 0 && season < manifests.length ? manifests[season] : undefined;
 };
 
-export const selfTestServersideVendors = (): void => {
+export const selfTestServersideVendors = (): boolean => {
+    let allGood = true;
+
     if (
         getCycleDuration(ExportVendors["/Lotus/Types/Game/VendorManifests/Hubs/TeshinHardModeVendorManifest"]) !=
         unixTimesInMs.week
     ) {
         logger.warn(`getCycleDuration self test failed`);
+        allGood = false;
     }
 
     for (let i = 0; i != 2; ++i) {
@@ -525,6 +568,7 @@ export const selfTestServersideVendors = (): void => {
             logger.warn(
                 `self test failed for /Lotus/Types/Game/VendorManifests/Hubs/GuildAdvertisementVendorManifest with fullStock=${fullStock}`
             );
+            allGood = false;
         }
     }
 
@@ -541,6 +585,7 @@ export const selfTestServersideVendors = (): void => {
         cms.reduce((a, x) => a + (x.Bin == "BIN_0" ? 1 : 0), 0) < 4
     ) {
         logger.warn(`self test failed for /Lotus/Types/Game/VendorManifests/Hubs/RailjackCrewMemberVendorManifest`);
+        allGood = false;
     }
 
     const temple = getVendorManifestByTypeName(
@@ -549,6 +594,7 @@ export const selfTestServersideVendors = (): void => {
     )!.VendorInfo.ItemManifest;
     if (!temple.find(x => x.StoreItem == "/Lotus/StoreItems/Types/Items/MiscItems/Kuva")) {
         logger.warn(`self test failed for /Lotus/Types/Game/VendorManifests/TheHex/Temple1999VendorManifest`);
+        allGood = false;
     }
 
     const nakak = getVendorManifestByTypeName("/Lotus/Types/Game/VendorManifests/Ostron/MaskSalesmanManifest", false)!
@@ -565,6 +611,7 @@ export const selfTestServersideVendors = (): void => {
         // The remaining offers should be computed by weighted RNG.
     ) {
         logger.warn(`self test failed for /Lotus/Types/Game/VendorManifests/Ostron/MaskSalesmanManifest`);
+        allGood = false;
     }
 
     // strange case where numItems is 5 even tho only 3 offers can possibly be generated
@@ -574,6 +621,7 @@ export const selfTestServersideVendors = (): void => {
     )!.VendorInfo.ItemManifest;
     if (loid.length != 3) {
         logger.warn(`self test failed for /Lotus/Types/Game/VendorManifests/EntratiLabs/EntratiLabsCommisionsManifest`);
+        allGood = false;
     }
 
     // This should not produce an infinite loop.
@@ -581,4 +629,14 @@ export const selfTestServersideVendors = (): void => {
         "/Lotus/Types/Game/VendorManifests/Events/RadioLegionIntermission15VendorManifest",
         true
     );
+    // But this shouldn't be crazy. (Note that client may break even if item count is low if items are not generated well.)
+    if (
+        getVendorManifestByTypeName("/Lotus/Types/Game/VendorManifests/Duviri/AcrithisVendorManifest", true)!.VendorInfo
+            .ItemManifest.length > 200
+    ) {
+        logger.warn(`self test failed for /Lotus/Types/Game/VendorManifests/Duviri/AcrithisVendorManifest`);
+        allGood = false;
+    }
+
+    return allGood;
 };
